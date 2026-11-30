@@ -148,7 +148,8 @@ DCCIV_BASELINE_METRICS: list[tuple[str, tuple[str, ...], str]] = [
     ),
 ]
 # Asymmetry / AI / coupling / coverage: Days 1–2 only. Day 3 stays on the
-# Day 1–2–3 comparison figure (01) and is not mixed into the analysis pool.
+# Day 1–2–3 comparison figure (01) and the fine-6 day-contrast figure (44);
+# it is not mixed into the general analysis pool.
 POOL_DAYS = {1, 2}
 POOL_NOTE = r"pool days 1–2 (Day 3 excluded)"
 MT_AGE_PLACEHOLDER = 400  # x-position for MT/dams on age plots (days)
@@ -5563,6 +5564,431 @@ def plot_detail_fine6_coupling_pairmean(df: pd.DataFrame, out_dir: Path):
     )
 
 
+def analysis_pool_include_day3(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Same filters as analysis_pool (Exclude?=yes out, Gj both sides) but
+    Days 1–2–3. Used only for fig 44 (Day contrast × 6 age groups).
+    """
+    mask = df["day"].isin({1, 2, 3})
+    if "has_gj" in df.columns:
+        mask = mask & df["has_gj"]
+    if "excluded" in df.columns:
+        mask = mask & ~df["excluded"]
+    return df[mask].copy()
+
+
+# Fig 44: Day 1/2/3 markers within each of 6 age groups (between-day stats only)
+FINE6_DAY_COMPARE_DAYS = (1, 2, 3)
+FINE6_DAY_MARKERS = {1: "o", 2: "s", 3: "^"}  # circle / square / triangle
+FINE6_DAY_XOFFSET = {1: -0.24, 2: 0.0, 3: 0.24}
+
+
+def _day_contrasts_within_age(
+    day_samples: dict[int, np.ndarray],
+    *,
+    n_age: int,
+) -> dict:
+    """
+    Between-day stats inside one age bin (unpaired).
+
+    · 0–1 days with data → no test
+    · exactly 2 days → MW/Welch; Bonferroni × n_age (same spirit as fig 14)
+    · ≥3 days → Kruskal–Wallis + Dunn (Bonferroni among day pairs),
+      then each Dunn p further × n_age for cross-age family control
+
+    Returns kw dict + list of pairwise dicts with p_adj / stars.
+    """
+    present = [d for d in FINE6_DAY_COMPARE_DAYS if len(day_samples.get(d, [])) > 0]
+    out = {
+        "days_present": present,
+        "kw_H": float("nan"),
+        "kw_p": float("nan"),
+        "pairs": [],
+    }
+    if len(present) < 2:
+        return out
+
+    samples = [day_samples[d] for d in present]
+    labels = [f"Day {d}" for d in present]
+
+    if len(present) == 2:
+        d_a, d_b = present[0], present[1]
+        res = compare_two_groups(day_samples[d_a], day_samples[d_b])
+        p_adj = bonferroni_adjust(res.get("p"), n_age)
+        out["pairs"].append(
+            {
+                "day_a": d_a,
+                "day_b": d_b,
+                "label_a": f"Day {d_a}",
+                "label_b": f"Day {d_b}",
+                "test": res["test"],
+                "p": res.get("p"),
+                "p_adj": p_adj,
+                "n_a": res["n1"],
+                "n_b": res["n2"],
+            }
+        )
+        return out
+
+    try:
+        H, p = stats.kruskal(*samples)
+        out["kw_H"], out["kw_p"] = float(H), float(p)
+    except Exception:
+        out["kw_H"], out["kw_p"] = float("nan"), float("nan")
+    dunn = _dunn_posthoc(samples, labels)
+    # Map "Day k" labels back to ints
+    lab_to_day = {f"Day {d}": d for d in present}
+    for la, lb, pv in dunn:
+        p_adj = bonferroni_adjust(pv, n_age)
+        out["pairs"].append(
+            {
+                "day_a": lab_to_day[la],
+                "day_b": lab_to_day[lb],
+                "label_a": la,
+                "label_b": lb,
+                "test": "Dunn",
+                "p": pv,
+                "p_adj": p_adj,
+                "n_a": int(len(day_samples[lab_to_day[la]])),
+                "n_b": int(len(day_samples[lab_to_day[lb]])),
+            }
+        )
+    return out
+
+
+def plot_day_compare_fine6_days123(df: pd.DataFrame, out_dir: Path):
+    """
+    Like fig 42c layout (CC|Gj ; Rin|Em ; Cm|τ) with 6 age groups, but
+    only between-day statistics (Day 1 vs 2 vs 3 where available).
+
+    Day 3 is included here only; other figures keep Days 1–2.
+    Sides pooled {x1,x2}. No age-within-day KW.
+    """
+    sub = analysis_pool_include_day3(df)
+    with temporary_age_scheme(AGE_FINE6_BINS, AGE_FINE6_ABBREV, AGE_FINE6_NOTE):
+        group_labels = [b[0] for b in AGE_ASYM_BINS]
+        n_age = len(AGE_ASYM_BINS)
+        panels = list(DETAIL6_PANEL_ORDER)  # (name, title)
+        # per param → per age → contrast dict + day samples
+        all_contrasts: dict[str, list[dict]] = {}
+
+        print(
+            "\nDay 1/2/3 contrasts × 6 age groups (pooled sides; "
+            "between-day stats only; Day 3 used only here):"
+        )
+        for name, title in panels:
+            c1, c2 = PARAM_DIRS[name]
+            mean_col = f"{name}_pair_mean" if name != "Vm" else "Vm_pair_mean"
+            if name == "Tau":
+                mean_col = "Tau_pair_mean"
+            age_rows = []
+            print(f"  [{name}]")
+            for label, lo, hi, include_mt, _color in AGE_ASYM_BINS:
+                day_samples = {
+                    d: _vals_day_age(
+                        sub,
+                        mode="pool",
+                        c1=c1,
+                        c2=c2,
+                        mean_col=mean_col,
+                        day=d,
+                        lo=lo,
+                        hi=hi,
+                        include_mt=include_mt,
+                    )
+                    for d in FINE6_DAY_COMPARE_DAYS
+                }
+                contrast = _day_contrasts_within_age(day_samples, n_age=n_age)
+                # attach means for stats text even if one day only
+                day_summaries = {}
+                for d, vals in day_samples.items():
+                    if len(vals) == 0:
+                        day_summaries[d] = {
+                            "n": 0,
+                            "mean": np.nan,
+                            "sem": np.nan,
+                            "median": np.nan,
+                        }
+                    else:
+                        m, s, med = _mean_sem_median(vals)
+                        day_summaries[d] = {
+                            "n": int(len(vals)),
+                            "mean": m,
+                            "sem": s,
+                            "median": med,
+                        }
+                row = {
+                    "age": label,
+                    "day_samples": day_samples,
+                    "day_summaries": day_summaries,
+                    **contrast,
+                }
+                age_rows.append(row)
+                ns = "/".join(
+                    str(day_summaries[d]["n"]) for d in FINE6_DAY_COMPARE_DAYS
+                )
+                pair_bits = [
+                    f"D{p['day_a']}–D{p['day_b']} {format_p(p['p'])}→adj "
+                    f"{format_p(p['p_adj'])} {p_to_stars(p['p_adj'])}"
+                    for p in contrast["pairs"]
+                ]
+                kw_bit = (
+                    f"KW {format_p(contrast['kw_p'])}; "
+                    if np.isfinite(contrast["kw_p"])
+                    else ""
+                )
+                print(
+                    f"    {_age_abbrev(label)}: n(D1/D2/D3)={ns}; "
+                    f"{kw_bit}{pair_bits or ['no day contrast']}"
+                )
+            all_contrasts[name] = age_rows
+
+        # ----- Overview -----
+        with plt.rc_context(
+            {
+                "font.family": "sans-serif",
+                "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
+                "axes.unicode_minus": False,
+            }
+        ):
+            fig, axes = plt.subplots(3, 2, figsize=(13.5, 12.5), constrained_layout=True)
+            ax_list = [
+                axes[0, 0],
+                axes[0, 1],
+                axes[1, 0],
+                axes[1, 1],
+                axes[2, 0],
+                axes[2, 1],
+            ]
+            first_panel = True
+            for ax, (name, _title) in zip(ax_list, panels):
+                rows = all_contrasts[name]
+                all_y = []
+                x_day: dict[int, dict[str, float]] = {d: {} for d in FINE6_DAY_COMPARE_DAYS}
+                for i, (label, lo, hi, include_mt, age_color) in enumerate(AGE_ASYM_BINS):
+                    xc = i + 1
+                    row = rows[i]
+                    for day in FINE6_DAY_COMPARE_DAYS:
+                        x = xc + FINE6_DAY_XOFFSET[day]
+                        x_day[day][label] = x
+                        vals = row["day_samples"][day]
+                        if len(vals) == 0:
+                            continue
+                        all_y.append(vals)
+                        jitter = np.random.default_rng(
+                            abs(hash(f"44{name}{day}{label}")) % (2**32)
+                        ).normal(0, 0.035, len(vals))
+                        ax.scatter(
+                            np.full(len(vals), x) + jitter,
+                            vals,
+                            c=age_color,
+                            marker=FINE6_DAY_MARKERS[day],
+                            s=POINT_SIZE,
+                            alpha=POINT_ALPHA,
+                            edgecolors="0.1",
+                            linewidths=0.55,
+                            zorder=2,
+                        )
+                        m, sem, _med = _mean_sem_median(vals)
+                        ax.errorbar(
+                            [x],
+                            [m],
+                            yerr=[sem],
+                            fmt="o",
+                            color=MEAN_COLOR,
+                            ecolor=MEAN_COLOR,
+                            markersize=5,
+                            capsize=3,
+                            elinewidth=1.1,
+                            zorder=3,
+                        )
+
+                if all_y:
+                    y_all = np.concatenate(all_y)
+                    y_lo, y_hi = float(np.min(y_all)), float(np.max(y_all))
+                    span = max(y_hi - y_lo, abs(y_hi) * 0.05, 1e-6)
+                    ax.set_ylim(y_lo - 0.14 * span, y_hi + 0.55 * span)
+                else:
+                    y_lo, y_hi, span = 0.0, 1.0, 1.0
+
+                bracket_y = y_hi + 0.08 * span
+                step = 0.11 * span
+                for row in rows:
+                    for pair in row["pairs"]:
+                        stars = p_to_stars(pair["p_adj"])
+                        if stars == "ns":
+                            continue
+                        lab = row["age"]
+                        x1 = x_day[pair["day_a"]][lab]
+                        x2 = x_day[pair["day_b"]][lab]
+                        _sig_bracket(
+                            ax,
+                            x1,
+                            x2,
+                            bracket_y,
+                            stars,
+                            h=0.03 * span,
+                            fs=7,
+                        )
+                        bracket_y += step
+
+                _set_age_group_xticks(ax, group_labels)
+                ax.set_ylabel(PARAM_YLABELS[name])
+                ax.set_xlabel("")
+                if first_panel and group_labels:
+                    lab0 = group_labels[0]
+                    y_lab = y_lo - 0.07 * span
+                    for day, txt in ((1, "D1"), (2, "D2"), (3, "D3")):
+                        if lab0 in x_day[day]:
+                            ax.text(
+                                x_day[day][lab0],
+                                y_lab,
+                                txt,
+                                ha="center",
+                                va="top",
+                                fontsize=7,
+                                color="0.25",
+                                clip_on=False,
+                            )
+                    first_panel = False
+                _style_pub_ax(ax)
+
+            day_handles = [
+                Line2D(
+                    [0],
+                    [0],
+                    marker=FINE6_DAY_MARKERS[d],
+                    color="w",
+                    markerfacecolor="0.45",
+                    markeredgecolor="0.1",
+                    markersize=7,
+                    label=f"Day {d}",
+                )
+                for d in FINE6_DAY_COMPARE_DAYS
+            ]
+            day_handles.append(
+                Line2D(
+                    [0],
+                    [0],
+                    marker="o",
+                    color=MEAN_COLOR,
+                    linestyle="None",
+                    markersize=6,
+                    label="mean ± SEM",
+                )
+            )
+            age_handles = [
+                Line2D(
+                    [0],
+                    [0],
+                    marker="o",
+                    color="w",
+                    markerfacecolor=color,
+                    markeredgecolor="0.1",
+                    markersize=7,
+                    label=_age_abbrev(label),
+                )
+                for label, _lo, _hi, _mt, color in AGE_ASYM_BINS
+            ]
+            fig.legend(
+                handles=day_handles + age_handles,
+                loc="center left",
+                bbox_to_anchor=(1.0, 0.55),
+                frameon=False,
+                fontsize=9,
+            )
+            fig.suptitle(
+                r"Day 1 / 2 / 3 by age (6 groups; pooled sides)"
+                "\n"
+                rf"{AGE_FINE6_NOTE}; Day 3 only on this figure; "
+                r"brackets = significant between-day contrasts "
+                r"(Bonferroni × $n_{\mathrm{age}}$)",
+                fontsize=11,
+                color="0.15",
+            )
+            savefig(fig, out_dir, "44_day_compare_fine6_days123.png")
+
+        # ----- Stats text -----
+        with plt.rc_context(
+            {
+                "font.family": "sans-serif",
+                "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
+                "axes.unicode_minus": False,
+            }
+        ):
+            n_params = len(panels)
+            fig, axes = plt.subplots(
+                1,
+                n_params,
+                figsize=(3.3 * n_params + 0.8, 7.2),
+                constrained_layout=True,
+            )
+            if n_params == 1:
+                axes = [axes]
+            for ax, (name, _title) in zip(axes, panels):
+                ax.set_axis_off()
+                lines = [
+                    rf"{PARAM_MATH[name]} pooled {{$x_1,x_2$}}",
+                    "Between-day only (no age-within-day KW)",
+                    f"Days 1–2–3; Bonferroni ×{n_age} ages on day pairs",
+                    "",
+                ]
+                for row in all_contrasts[name]:
+                    lines.append(f"  {_age_abbrev(row['age'])}:")
+                    for d in FINE6_DAY_COMPARE_DAYS:
+                        sm = row["day_summaries"][d]
+                        n = sm["n"]
+                        if n >= 2 and np.isfinite(sm["mean"]) and np.isfinite(sm["sem"]):
+                            tcrit = float(stats.t.ppf(0.975, n - 1))
+                            lo = sm["mean"] - tcrit * sm["sem"]
+                            hi = sm["mean"] + tcrit * sm["sem"]
+                            lines.append(
+                                f"    D{d}: n={n}; mean±SEM="
+                                f"{sm['mean']:.4g}±{sm['sem']:.4g}; "
+                                f"95% CI [{lo:.4g}, {hi:.4g}]"
+                            )
+                        elif n == 1 and np.isfinite(sm["mean"]):
+                            lines.append(f"    D{d}: n=1; mean={sm['mean']:.4g}")
+                        else:
+                            lines.append(f"    D{d}: n=0")
+                    if np.isfinite(row["kw_p"]):
+                        lines.append(
+                            f"    Day KW: H={row['kw_H']:.3g}, {format_p(row['kw_p'])}"
+                        )
+                    if not row["pairs"]:
+                        lines.append("    Day contrasts: n/a (<2 days with data)")
+                    for pair in row["pairs"]:
+                        lines.append(
+                            f"    {pair['label_a']} vs {pair['label_b']}: "
+                            f"{pair['test']} {format_p(pair['p'])}; "
+                            f"adj {format_p(pair['p_adj'])} "
+                            f"{p_to_stars(pair['p_adj'])}"
+                        )
+                    lines.append("")
+                ax.text(
+                    0.02,
+                    0.98,
+                    "\n".join(lines),
+                    transform=ax.transAxes,
+                    ha="left",
+                    va="top",
+                    fontsize=5.8,
+                    family="monospace",
+                    color="0.15",
+                    linespacing=1.1,
+                )
+            fig.suptitle(
+                "Day contrasts × 6 age groups (Days 1–2–3; Day 3 only here)\n"
+                "2 days present: Shapiro→Welch or Mann–Whitney, "
+                f"Bonferroni ×{n_age} ages; "
+                "3 days: Kruskal–Wallis + Dunn, then ×"
+                f"{n_age} ages; mean±SEM for every age×day with data",
+                fontsize=11,
+                color="0.15",
+            )
+            savefig(fig, out_dir, "44b_day_compare_fine6_days123_stats.png")
+
+
 def plot_day_by_age(df: pd.DataFrame, out_dir: Path):
     """Run Day×age analysis for pair means and for pooled sides."""
     plot_day_by_age_pair_mean(df, out_dir)
@@ -9520,6 +9946,18 @@ def build_figure_catalog(
                 "43d_CC_Gj_pairmean_by_age_fine6_day1_stats.png",
             ],
             "run": lambda: plot_detail_fine6_coupling_pairmean(df, out_dir),
+        },
+        {
+            "id": "44",
+            "label": (
+                "44  Day1/2/3 × 6 age groups "
+                "(like 42c; between-day stats; Day3 only here)"
+            ),
+            "outputs": [
+                "44_day_compare_fine6_days123.png",
+                "44b_day_compare_fine6_days123_stats.png",
+            ],
+            "run": lambda: plot_day_compare_fine6_days123(df, out_dir),
         },
     ]
 
