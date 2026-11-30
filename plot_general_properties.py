@@ -2,7 +2,7 @@
 General properties plotting for mPFC electrical synapse pairs.
 
 PyCharm: Run this file. It asks for the data folder, then age grouping
-(3 / 4 / 5), then a window to choose which figures to (re)generate
+(3 / 4 / 5 / 6), then a window to choose which figures to (re)generate
 (none pre-selected; use Select all or pick manually). Existing files
 are overwritten.
 
@@ -261,7 +261,8 @@ TEST_RULE = r"Shapiro ($\alpha=0.05$) $\rightarrow$ Welch if both normal, else M
 # Age-group schemes selectable at startup (or via --age-groups).
 # Convention: age 50 stays in the 33–50 bin; young adult = ages >50 ≤200.
 # Scheme 3 "adult" is open-ended age>50 and includes dams/MT.
-# Plot ticks / picker short labels: EJuv, LJuv, Adol, YAd, Dams (scheme 5).
+# Scheme 5 labels: EJuv, LJuv, Adol, YAd, Dams.
+# Scheme 6 splits week 2 vs week 3: W2, W3, LJuv, Adol, YAd, Dams.
 AGE_GROUP_SCHEMES: dict[str, dict] = {
     "3": {
         "menu": "Juv / Adol / Adult",
@@ -318,6 +319,29 @@ AGE_GROUP_SCHEMES: dict[str, dict] = {
             "Dams": "Dams",
         },
     },
+    "6": {
+        "menu": "W2 / W3 / LJuv / Adol / YAd / Dams",
+        "note": (
+            "week 2 P10–14 / week 3 P15–20 / late juvenile P21–32 / "
+            "adolescent P33–50 / young adult P50–200 / Dams"
+        ),
+        "bins": [
+            ("week 2", 10, 14, False, "#F9C74F"),  # yellow
+            ("week 3", 15, 20, False, "#F4A261"),  # sand / peach
+            ("late juvenile", 21, 32, False, "#FB8C00"),
+            ("adolescent", 33, 50, False, "#EC407A"),
+            ("young adult", 51, 200, False, "#8E24AA"),
+            ("Dams", None, None, True, "#2E0854"),
+        ],
+        "abbrev": {
+            "week 2": "W2",
+            "week 3": "W3",
+            "late juvenile": "LJuv",
+            "adolescent": "Adol",
+            "young adult": "YAd",
+            "Dams": "Dams",
+        },
+    },
 }
 ACTIVE_AGE_SCHEME = "5"
 AGE_ASYM_BINS = list(AGE_GROUP_SCHEMES[ACTIVE_AGE_SCHEME]["bins"])
@@ -325,28 +349,10 @@ DELAY_AGE_BINS = list(AGE_ASYM_BINS)
 AGE_GROUP_NOTE = str(AGE_GROUP_SCHEMES[ACTIVE_AGE_SCHEME]["note"])
 AGE_GROUP_ABBREV = dict(AGE_GROUP_SCHEMES[ACTIVE_AGE_SCHEME]["abbrev"])
 
-# Fixed 6-group bins for the detailed fig 42 only (does not change the startup picker).
-# Splits early juvenile into postnatal week 2 (P10–14) vs week 3 (P15–20).
-AGE_FINE6_NOTE = (
-    "week 2 P10–14 / week 3 P15–20 / late juvenile P21–32 / "
-    "adolescent P33–50 / young adult P50–200 / Dams"
-)
-AGE_FINE6_BINS = [
-    ("week 2", 10, 14, False, "#F9C74F"),  # yellow
-    ("week 3", 15, 20, False, "#F4A261"),  # sand / peach
-    ("late juvenile", 21, 32, False, "#FB8C00"),
-    ("adolescent", 33, 50, False, "#EC407A"),
-    ("young adult", 51, 200, False, "#8E24AA"),
-    ("Dams", None, None, True, "#2E0854"),
-]
-AGE_FINE6_ABBREV = {
-    "week 2": "W2",
-    "week 3": "W3",
-    "late juvenile": "LJuv",
-    "adolescent": "Adol",
-    "young adult": "YAd",
-    "Dams": "Dams",
-}
+# Alias used by figs 42–44 (always force the W2/W3 split for those figures).
+AGE_FINE6_NOTE = str(AGE_GROUP_SCHEMES["6"]["note"])
+AGE_FINE6_BINS = list(AGE_GROUP_SCHEMES["6"]["bins"])
+AGE_FINE6_ABBREV = dict(AGE_GROUP_SCHEMES["6"]["abbrev"])
 
 
 @contextmanager
@@ -388,7 +394,7 @@ def apply_age_group_scheme(scheme_key: str) -> str:
 
 
 def normalize_age_group_scheme(raw: str) -> str:
-    """Map user/CLI text to scheme id '3'|'4'|'5'."""
+    """Map user/CLI text to scheme id '3'|'4'|'5'|'6'."""
     s = str(raw).strip().lower().replace("–", "-").replace("—", "-")
     aliases = {
         "3": "3",
@@ -406,6 +412,14 @@ def normalize_age_group_scheme(raw: str) -> str:
         "split": "5",
         "10-20,21-32,33-50,50-200,breeding": "5",
         "10-20,21-32,33-50,50-200,dams": "5",
+        "6": "6",
+        "w2": "6",
+        "w3": "6",
+        "weeks": "6",
+        "week2": "6",
+        "week3": "6",
+        "10-14,15-20,21-32,33-50,50-200,dams": "6",
+        "10-14,15-20,21-32,33-50,50-200,breeding": "6",
     }
     # compact punctuation
     compact = (
@@ -418,6 +432,8 @@ def normalize_age_group_scheme(raw: str) -> str:
         return aliases[compact]
     if s in aliases:
         return aliases[s]
+    if "10-14" in compact or "15-20" in compact or "w2" in compact:
+        return "6"
     if "10-20" in compact or "21-32" in compact:
         return "5"
     if "50-200" in compact and ("dam" in compact or "breed" in compact):
@@ -428,7 +444,8 @@ def normalize_age_group_scheme(raw: str) -> str:
         f"Unknown age-group scheme {raw!r}. "
         f"Choose 3 ({AGE_GROUP_SCHEMES['3']['menu']}), "
         f"4 ({AGE_GROUP_SCHEMES['4']['menu']}), "
-        f"or 5 ({AGE_GROUP_SCHEMES['5']['menu']})."
+        f"5 ({AGE_GROUP_SCHEMES['5']['menu']}), "
+        f"or 6 ({AGE_GROUP_SCHEMES['6']['menu']})."
     )
 
 
@@ -452,7 +469,7 @@ def ask_age_group_scheme(cli_key: str | None = None) -> str | None:
             key = _ask_age_group_scheme_console()
         else:
             print(
-                "Non-interactive session: pass --age-groups 3|4|5 "
+                "Non-interactive session: pass --age-groups 3|4|5|6 "
                 "(no age-group dialog could be shown)."
             )
             return None
@@ -487,7 +504,7 @@ def _ask_age_group_scheme_tk() -> str | None:
         justify=tk.LEFT,
     ).pack(anchor=tk.W, pady=(0, 8))
     var = tk.StringVar(value="")  # force an explicit choice
-    for key in ("3", "4", "5"):
+    for key in ("3", "4", "5", "6"):
         menu = AGE_GROUP_SCHEMES[key]["menu"]
         note = AGE_GROUP_SCHEMES[key]["note"]
         ttk.Radiobutton(
@@ -503,7 +520,7 @@ def _ask_age_group_scheme_tk() -> str | None:
         if chosen not in AGE_GROUP_SCHEMES:
             messagebox.showinfo(
                 "Age groups",
-                "Please select 3, 4, or 5 age groups.",
+                "Please select 3, 4, 5, or 6 age groups.",
                 parent=root,
             )
             return
@@ -525,10 +542,10 @@ def _ask_age_group_scheme_tk() -> str | None:
 
 def _ask_age_group_scheme_console() -> str | None:
     print("\nWhich age grouping should be used? (required — no default)")
-    for key in ("3", "4", "5"):
+    for key in ("3", "4", "5", "6"):
         print(f"  {key}  {AGE_GROUP_SCHEMES[key]['menu']}")
         print(f"      {AGE_GROUP_SCHEMES[key]['note']}")
-    raw = input("Choose 3 / 4 / 5 (or cancel) > ").strip()
+    raw = input("Choose 3 / 4 / 5 / 6 (or cancel) > ").strip()
     if not raw or raw.lower() in {"q", "cancel", "none"}:
         return None
     return raw
@@ -9440,7 +9457,8 @@ def parse_args():
         help=(
             "Age grouping scheme: 3 (10–32 / 33–50 / 50+), "
             "4 (Juv / Adol / YAd / Dams), "
-            "or 5 (EJuv / LJuv / Adol / YAd / Dams). "
+            "5 (EJuv / LJuv / Adol / YAd / Dams), "
+            "or 6 (W2 P10–14 / W3 P15–20 / LJuv / Adol / YAd / Dams). "
             "If omitted, the script asks interactively."
         ),
     )
