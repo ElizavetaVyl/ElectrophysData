@@ -6803,24 +6803,90 @@ def plot_cca_delays_vs_age(df: pd.DataFrame, out_dir: Path):
     plot_cca_vs_age_gray(df, out_dir)
 
 
-def plot_cca_vs_age(df: pd.DataFrame, out_dir: Path):
+def _plot_cca_by_age_pooled(df: pd.DataFrame, out_dir: Path):
     """
-    CCa vs age (gray points) plus CCa by age groups (19 + 19b/19c).
-
-    19b: within each age bin, directions 12 and 21 are plotted left/right and
-    joined by a pair line (like fig 01). Missing CCa on one side is shown as 0
-    when the other side is present (zero-fill). KW + Dunn on the zero-filled
-    directed pool.
+    CCa by age group — all directed values together (no pair lines).
+    Missing sides omitted (no zero-fill). KW + Dunn. → 19b / 19c
     """
-    plot_cca_vs_age_gray(df, out_dir)
-    if not _cca_columns_present(df):
-        return
     sub = analysis_pool(df)
     c1, c2 = PARAM_DIRS["CCa"]
     group_labels = [b[0] for b in AGE_ASYM_BINS]
     x_pos = {lab: i + 1 for i, lab in enumerate(group_labels)}
     samples = []
-    pair_rows: list[tuple[str, float, float, str]] = []  # label, y12, y21, color
+    print("\nCCa by age group (directed pool, all together) — KW + Dunn:")
+    for label, lo, hi, include_mt, _color in AGE_ASYM_BINS:
+        g = sub.loc[_age_bin_mask(sub, lo, hi, include_mt)]
+        vals = pd.concat([g[c1], g[c2]], ignore_index=True).dropna().to_numpy(dtype=float)
+        samples.append(vals)
+        print(
+            f"  {label}: n_dir={len(vals)}, "
+            f"median={np.median(vals) if len(vals) else float('nan'):.3g}"
+        )
+    H, p_kw, dunn = _kw_dunn_for_samples(samples, group_labels)
+    dunn_bits = [f"{_short_age_pair(a, b)} {format_p(pv)}" for a, b, pv in dunn]
+    if np.isfinite(H):
+        print(f"  KW H={H:.3f}, {format_p(p_kw)}; Dunn: {dunn_bits}")
+    else:
+        print("  KW n/a")
+
+    with plt.rc_context(
+        {
+            "font.family": "sans-serif",
+            "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
+            "axes.unicode_minus": False,
+        }
+    ):
+        fig, ax = plt.subplots(figsize=(7.2, 5.0), constrained_layout=True)
+        _scatter_age_group_panel(
+            ax,
+            samples,
+            group_labels=group_labels,
+            x_pos=x_pos,
+            ylabel=PARAM_YLABELS["CCa"],
+            seed_key="cca-age-pool",
+            dunn=dunn,
+        )
+        ax.set_xlabel("Age group")
+        handles = [
+            Line2D(
+                [0], [0], marker="o", color="crimson", lw=0, markersize=6,
+                label="mean ± SEM",
+            ),
+            Line2D(
+                [0], [0], marker="D", color="royalblue", lw=0, markersize=5,
+                label="median",
+            ),
+        ]
+        fig.legend(handles=handles, loc="upper left", frameon=False, fontsize=9)
+        fig.suptitle(
+            r"$CC_a$ by age group (directed / pooled sides, all together)"
+            "\n"
+            rf"brackets: significant Dunn; {POOL_NOTE}",
+            fontsize=11,
+            color="0.15",
+        )
+        savefig(fig, out_dir, "19b_CCa_by_age_group.png")
+
+    _save_age_group_stats_figure(
+        out_dir,
+        "19c_CCa_by_age_group_stats.png",
+        r"$CC_a$ by age group — statistics (directed pool)",
+        [("CCa pool (directed)", samples, H, p_kw, dunn)],
+        group_labels,
+    )
+
+
+def _plot_cca_by_age_pair_lines(df: pd.DataFrame, out_dir: Path):
+    """
+    CCa by age group — directions 12/21 left–right with pair lines;
+    missing side → 0. KW + Dunn on zero-filled pool. → 19d / 19e
+    """
+    sub = analysis_pool(df)
+    c1, c2 = PARAM_DIRS["CCa"]
+    group_labels = [b[0] for b in AGE_ASYM_BINS]
+    x_pos = {lab: i + 1 for i, lab in enumerate(group_labels)}
+    samples = []
+    pair_rows: list[tuple[str, float, float, str]] = []
     print(
         "\nCCa by age group (pair lines; missing side → 0) — "
         "KW + Dunn (Bonferroni):"
@@ -6887,7 +6953,6 @@ def plot_cca_vs_age(df: pd.DataFrame, out_dir: Path):
             )
             all_y.extend([y1, y2])
 
-        # mean ± SEM + median on pooled zero-filled values (group centre)
         for (label, _lo, _hi, _mt, _c), vals in zip(AGE_ASYM_BINS, samples):
             if len(vals) == 0:
                 continue
@@ -6924,7 +6989,6 @@ def plot_cca_vs_age(df: pd.DataFrame, out_dir: Path):
         _set_age_group_xticks(ax, group_labels, x_pos=x_pos)
         ax.set_ylabel(PARAM_YLABELS["CCa"])
         ax.set_xlabel("Age group")
-        # Direction labels under the first age bin
         if group_labels:
             lab0 = group_labels[0]
             xc0 = x_pos[lab0]
@@ -6972,15 +7036,28 @@ def plot_cca_vs_age(df: pd.DataFrame, out_dir: Path):
             fontsize=11,
             color="0.15",
         )
-        savefig(fig, out_dir, "19b_CCa_by_age_group.png")
+        savefig(fig, out_dir, "19d_CCa_by_age_group_pair_lines.png")
 
     _save_age_group_stats_figure(
         out_dir,
-        "19c_CCa_by_age_group_stats.png",
-        r"$CC_a$ by age group — statistics (zero-fill missing side)",
+        "19e_CCa_by_age_group_pair_lines_stats.png",
+        r"$CC_a$ by age group — statistics (pair lines; zero-fill)",
         [("CCa pool (zero-fill)", samples, H, p_kw, dunn)],
         group_labels,
     )
+
+
+def plot_cca_vs_age(df: pd.DataFrame, out_dir: Path):
+    """
+    CCa vs age (gray) + two age-group views:
+      19b/19c — directed values all together (pooled)
+      19d/19e — pair lines 12–21 with zero-fill
+    """
+    plot_cca_vs_age_gray(df, out_dir)
+    if not _cca_columns_present(df):
+        return
+    _plot_cca_by_age_pooled(df, out_dir)
+    _plot_cca_by_age_pair_lines(df, out_dir)
 
 def plot_cca_coverage(df: pd.DataFrame, out_dir: Path):
     """
@@ -9814,13 +9891,15 @@ def build_figure_catalog(
         {
             "id": "19",
             "label": (
-                "19  CCa vs age + age-group pair lines "
-                "(zero-fill; stats → 19c)"
+                "19  CCa vs age + age-group "
+                "(pooled 19b + pair lines 19d)"
             ),
             "outputs": [
                 "19_CCa_vs_age.png",
                 "19b_CCa_by_age_group.png",
                 "19c_CCa_by_age_group_stats.png",
+                "19d_CCa_by_age_group_pair_lines.png",
+                "19e_CCa_by_age_group_pair_lines_stats.png",
             ],
             "run": lambda: plot_cca_vs_age(df, out_dir),
         },
@@ -9862,6 +9941,8 @@ def build_figure_catalog(
                 "19_CCa_vs_age.png",
                 "19b_CCa_by_age_group.png",
                 "19c_CCa_by_age_group_stats.png",
+                "19d_CCa_by_age_group_pair_lines.png",
+                "19e_CCa_by_age_group_pair_lines_stats.png",
                 "20_CCa_coverage_counts.png",
                 "20b_CCa_coverage_percent_age_distance.png",
                 "20c_CCa_coverage_percent_by_CC_directed.png",
@@ -9876,6 +9957,8 @@ def build_figure_catalog(
                 "19_CCa_vs_age.png",
                 "19b_CCa_by_age_group.png",
                 "19c_CCa_by_age_group_stats.png",
+                "19d_CCa_by_age_group_pair_lines.png",
+                "19e_CCa_by_age_group_pair_lines_stats.png",
                 "20_CCa_coverage_counts.png",
                 "20b_CCa_coverage_percent_age_distance.png",
                 "20c_CCa_coverage_percent_by_CC_directed.png",
