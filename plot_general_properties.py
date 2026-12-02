@@ -1282,6 +1282,7 @@ def plot_dcciv_baseline_vs_time(data: dict | None, out_dir: Path):
     color = "#6A1B9A"
     # Precompute means / SEM / n and stats once for both figure styles
     series: dict[str, dict] = {}
+    y_all: list[float] = []
     for key in keys:
         mat = metrics[key]
         n_t = mat.shape[0]
@@ -1296,9 +1297,32 @@ def plot_dcciv_baseline_vs_time(data: dict | None, out_dir: Path):
                 continue
             mean[t] = float(np.mean(vals))
             sem[t] = float(stats.sem(vals)) if vals.size >= 2 else 0.0
+        finite = mat[np.isfinite(mat)]
+        if finite.size:
+            y_all.extend(finite.astype(float).tolist())
+        # also include mean±SEM so band fits
+        for m, s in zip(mean, sem):
+            if np.isfinite(m):
+                y_all.append(float(m))
+                if np.isfinite(s):
+                    y_all.append(float(m - s))
+                    y_all.append(float(m + s))
         st = _baseline_time_stats(mat, times)
         stats_by_key[key] = st
         series[key] = {"mean": mean, "sem": sem, "n_at_t": n_at_t, "mat": mat}
+
+    # Shared y-limits for traces and band (wide like the spaghetti view)
+    if y_all:
+        y_lo = float(np.min(y_all))
+        y_hi = float(np.max(y_all))
+        span = max(y_hi - y_lo, 0.05)
+        y_lo = y_lo - 0.05 * span
+        y_hi = y_hi + 0.05 * span
+    else:
+        y_lo, y_hi = 0.6, 1.3
+    # Keep at least the familiar ~0.6–1.3 window when data are tighter
+    y_lo = min(y_lo, 0.6)
+    y_hi = max(y_hi, 1.3)
 
     def _draw_panels(*, style: str):
         """style: 'traces' | 'band'."""
@@ -1372,7 +1396,7 @@ def plot_dcciv_baseline_vs_time(data: dict | None, out_dir: Path):
                 ax.text(
                     float(t),
                     0.02,
-                    f"n={int(n)}",
+                    str(int(n)),
                     ha="center",
                     va="bottom",
                     fontsize=6.5,
@@ -1381,6 +1405,7 @@ def plot_dcciv_baseline_vs_time(data: dict | None, out_dir: Path):
                     clip_on=False,
                     zorder=3,
                 )
+            ax.set_ylim(y_lo, y_hi)
             ax.set_ylabel(ylabels.get(key, key))
             ax.set_xlabel("Time [min]", labelpad=10)
             t_ticks = times[np.isfinite(times)]
