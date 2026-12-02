@@ -1620,14 +1620,8 @@ def parse_args():
 
 
 def main():
-    global (
-        P_ADJUST_METHOD,
-        SHOW_INDIVIDUAL_TRACES,
-        SHOW_POINTWISE_STARS,
-        USE_OMNIBUS_GATE,
-        CLUSTER_N_PERM,
-        POSTHOC_TEST,
-    )
+    global P_ADJUST_METHOD, SHOW_INDIVIDUAL_TRACES, SHOW_POINTWISE_STARS
+    global USE_OMNIBUS_GATE, CLUSTER_N_PERM, POSTHOC_TEST
     args = parse_args()
     if args.p_adjust is not None:
         P_ADJUST_METHOD = args.p_adjust
