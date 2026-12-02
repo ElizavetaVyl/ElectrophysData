@@ -80,6 +80,9 @@ OMNIBUS_ALPHA = 0.05
 CLUSTER_ALPHA = 0.05
 CLUSTER_N_PERM = 999
 CLUSTER_SEED = 0
+# Allow bridging small holes so one missed/ns time does not split a sustained effect.
+# Missing (untested) times always bridge; up to CLUSTER_MAX_GAP consecutive ns times also bridge.
+CLUSTER_MAX_GAP = 1
 # Post-hoc test policy: one method for ALL post times of a curve.
 # "auto" = Shapiro on baseline pool once → Welch if normal else Mann–Whitney.
 POSTHOC_TEST = "auto"  # "auto" | "welch" | "mw"
@@ -827,6 +830,7 @@ def post_vs_baseline_stats(
 
     cluster = temporal_cluster_stats(mat, times)
     auc = auc_post_stats(mat, times)
+    base_stab = baseline_stability_stats(mat, times)
 
     return {
         "baseline_n": int(len(baseline)),
@@ -844,6 +848,7 @@ def post_vs_baseline_stats(
         "posthoc_method": posthoc_method,
         "cluster": cluster,
         "auc": auc,
+        "baseline_stability": base_stab,
     }
 
 
@@ -869,23 +874,121 @@ def _one_sample_t_p(x: np.ndarray) -> tuple[float, float]:
 
 
 def _contiguous_clusters(
-    sig: np.ndarray, mass: np.ndarray
+    sig: np.ndarray,
+    mass: np.ndarray,
+    *,
+    bridgeable: np.ndarray | None = None,
+    max_gap: int = 0,
 ) -> list[tuple[int, int, float]]:
-    """Return (i0, i1_exclusive, mass_sum) for contiguous True runs."""
+    """
+    Contiguous runs of significant times, optionally bridging holes.
+
+    - bridgeable[i]=True (e.g. missing / untested): never breaks a cluster
+    - up to `max_gap` consecutive non-sig, non-bridgeable points may sit
+      between sig points without splitting (mass still sums only sig points)
+    """
     sig = np.asarray(sig, dtype=bool)
     mass = np.asarray(mass, dtype=float)
-    out: list[tuple[int, int, float]] = []
     n = len(sig)
+    if bridgeable is None:
+        bridgeable = np.zeros(n, dtype=bool)
+    else:
+        bridgeable = np.asarray(bridgeable, dtype=bool)
+    max_gap = max(0, int(max_gap))
+    out: list[tuple[int, int, float]] = []
     i = 0
     while i < n:
         if not sig[i]:
             i += 1
             continue
         j = i + 1
-        while j < n and sig[j]:
-            j += 1
-        out.append((i, j, float(np.nansum(mass[i:j]))))
-        i = j
+        gap = 0
+        while j < n:
+            if sig[j]:
+                gap = 0
+                j += 1
+                continue
+            if bridgeable[j]:
+                j += 1
+                continue
+            if gap < max_gap:
+                gap += 1
+                j += 1
+                continue
+            break
+        # trim trailing non-sig / bridge from the end so span ends on a sig point
+        j_end = j
+        while j_end > i and not sig[j_end - 1]:
+            j_end -= 1
+        mass_sum = float(np.nansum(mass[i:j_end][sig[i:j_end]]))
+        out.append((i, j_end, mass_sum))
+        i = j_end if j_end > i else j
+    return out
+
+
+def baseline_stability_stats(mat: np.ndarray, times: np.ndarray) -> dict:
+    """
+    Is the pre-stim baseline (t≤0) flat over time?
+
+    Uses the same omnibus machinery restricted to baseline times, plus
+    earliest vs latest baseline time (Welch/MW once). Flag drift if omnibus
+    p < 0.05 — then pooling all t≤0 as one baseline is questionable.
+    """
+    times = np.asarray(times, dtype=float)
+    mat = np.asarray(mat, dtype=float)
+    base_idx = np.where(times <= 0)[0]
+    out: dict = {
+        "n_times": int(len(base_idx)),
+        "omnibus_p": float("nan"),
+        "omnibus_method": "n/a",
+        "omnibus_sig": False,
+        "early_late_p": float("nan"),
+        "early_t": float("nan"),
+        "late_t": float("nan"),
+        "early_late_test": "n/a",
+        "stable": True,
+        "note": "",
+    }
+    if len(base_idx) < 2:
+        out["note"] = "need ≥2 baseline times"
+        out["stable"] = True  # cannot detect drift
+        return out
+
+    # Omnibus on baseline window only
+    omni = omnibus_time_effect(mat[base_idx, :], times[base_idx])
+    out["omnibus_p"] = omni.get("omnibus_p", float("nan"))
+    out["omnibus_method"] = omni.get("omnibus_method", "n/a")
+    out["omnibus_sig"] = bool(omni.get("omnibus_sig"))
+    out["note"] = omni.get("omnibus_note", "")
+
+    # Earliest vs latest baseline time with enough n
+    t_base = times[base_idx]
+    order = np.argsort(t_base)
+    early_i = int(base_idx[order[0]])
+    late_i = int(base_idx[order[-1]])
+    out["early_t"] = float(times[early_i])
+    out["late_t"] = float(times[late_i])
+    a = mat[early_i, :]
+    b = mat[late_i, :]
+    a = a[np.isfinite(a)]
+    b = b[np.isfinite(b)]
+    if len(a) >= 2 and len(b) >= 2 and early_i != late_i:
+        method = choose_posthoc_method(np.concatenate([a, b]))
+        res = compare_to_baseline(a, b, method=method)
+        # compare_to_baseline names are post vs baseline; here early vs late
+        out["early_late_p"] = res["p"]
+        out["early_late_test"] = res["test"] + " (early vs late baseline)"
+
+    drifting = bool(
+        (np.isfinite(out["omnibus_p"]) and out["omnibus_p"] < OMNIBUS_ALPHA)
+        or (
+            np.isfinite(out["early_late_p"])
+            and out["early_late_p"] < OMNIBUS_ALPHA
+        )
+    )
+    out["stable"] = not drifting
+    if drifting:
+        out["note"] = (out["note"] + "; DRIFT — pooling t≤0 may be unfair").strip("; ")
     return out
 
 
@@ -896,20 +999,23 @@ def temporal_cluster_stats(
     alpha: float | None = None,
     n_perm: int | None = None,
     seed: int = CLUSTER_SEED,
+    max_gap: int | None = None,
 ) -> dict:
     """
     Epoch-free temporal cluster test on baseline-subtracted post series.
 
     For each pair: delta(t) = y(t) − mean(y at t≤0).
     At each t>0: one-sample t on deltas across pairs.
-    Cluster = consecutive times with raw p < alpha; mass = sum |t|.
-    Null: sign-flip each pair's whole delta series (n_perm); cluster p from
-    max null mass. Finds sustained OR transient chunks without predefined epochs.
+    Cluster = significant times bridged across missing points and up to
+    `max_gap` consecutive ns times; mass = sum |t| over sig points only.
+    Null: sign-flip each pair's whole delta series (n_perm).
     """
     if alpha is None:
         alpha = CLUSTER_ALPHA
     if n_perm is None:
         n_perm = CLUSTER_N_PERM
+    if max_gap is None:
+        max_gap = CLUSTER_MAX_GAP
     times = np.asarray(times, dtype=float)
     mat = np.asarray(mat, dtype=float)
     post_idx = np.where(times > 0)[0]
@@ -918,8 +1024,10 @@ def temporal_cluster_stats(
         "post_idx": post_idx,
         "tstats": np.array([]),
         "pvals": np.array([]),
+        "tested": np.array([]),
         "alpha": float(alpha),
         "n_perm": int(n_perm),
+        "max_gap": int(max_gap),
         "note": "",
     }
     if len(post_idx) < 1:
@@ -934,11 +1042,22 @@ def temporal_cluster_stats(
 
     tstats = np.zeros(n_post, dtype=float)
     pvals = np.ones(n_post, dtype=float)
+    tested = np.zeros(n_post, dtype=bool)
     for k in range(n_post):
-        tstats[k], pvals[k] = _one_sample_t_p(deltas[k, :])
-    sig = pvals < alpha
+        x = deltas[k, :]
+        x = x[np.isfinite(x)]
+        if len(x) < 2:
+            tested[k] = False
+            tstats[k], pvals[k] = 0.0, 1.0
+            continue
+        tested[k] = True
+        tstats[k], pvals[k] = _one_sample_t_p(x)
+    sig = tested & (pvals < alpha)
+    bridgeable = ~tested  # missing / too few samples: do not split clusters
     mass = np.abs(tstats)
-    obs = _contiguous_clusters(sig, mass)
+    obs = _contiguous_clusters(
+        sig, mass, bridgeable=bridgeable, max_gap=int(max_gap)
+    )
 
     rng = np.random.default_rng(seed)
     null_max = np.zeros(int(n_perm), dtype=float)
@@ -947,14 +1066,26 @@ def temporal_cluster_stats(
         dperm = deltas * signs[np.newaxis, :]
         ts = np.zeros(n_post, dtype=float)
         ps = np.ones(n_post, dtype=float)
+        tested_p = np.zeros(n_post, dtype=bool)
         for k in range(n_post):
-            ts[k], ps[k] = _one_sample_t_p(dperm[k, :])
-        cl = _contiguous_clusters(ps < alpha, np.abs(ts))
+            x = dperm[k, :]
+            x = x[np.isfinite(x)]
+            if len(x) < 2:
+                continue
+            tested_p[k] = True
+            ts[k], ps[k] = _one_sample_t_p(x)
+        cl = _contiguous_clusters(
+            tested_p & (ps < alpha),
+            np.abs(ts),
+            bridgeable=~tested_p,
+            max_gap=int(max_gap),
+        )
         null_max[b] = max((c[2] for c in cl), default=0.0)
 
     clusters = []
     for i0, i1, m in obs:
         p_cl = float((1 + np.sum(null_max >= m - 1e-12)) / (1 + n_perm))
+        n_sig = int(np.sum(sig[i0:i1]))
         clusters.append(
             {
                 "t0": float(times[post_idx[i0]]),
@@ -962,9 +1093,10 @@ def temporal_cluster_stats(
                 "i0": int(post_idx[i0]),
                 "i1": int(post_idx[i1 - 1]),
                 "n_times": int(i1 - i0),
+                "n_sig": n_sig,
                 "mass": float(m),
                 "p": p_cl,
-                "direction": "down" if float(np.nanmean(tstats[i0:i1])) < 0 else "up",
+                "direction": "down" if float(np.nanmean(tstats[i0:i1][sig[i0:i1]])) < 0 else "up",
                 "sig": bool(p_cl < alpha),
             }
         )
@@ -973,9 +1105,11 @@ def temporal_cluster_stats(
         "post_idx": post_idx,
         "tstats": tstats,
         "pvals": pvals,
+        "tested": tested,
         "alpha": float(alpha),
         "n_perm": int(n_perm),
-        "note": "OK",
+        "max_gap": int(max_gap),
+        "note": f"OK (bridge missing; max_gap={max_gap} ns)",
     }
 
 
@@ -1313,12 +1447,23 @@ def _plot_cluster_strip(
     ax.set_ylim(-0.55, max(len(present) - 1, 0) + 0.7)
     ax.set_xlim(t_min - 0.3, t_max + 0.3)
     ax.set_xlabel("")
-    ax.set_title(
-        "Temporal clusters (sign-flip p; * = cluster sig.)",
-        fontsize=8,
-        color="0.25",
-        loc="left",
-    )
+    # baseline stability one-liner (first key is enough if same sheet timing)
+    stab_bits = []
+    for key in present:
+        bs = stats_by_key[key].get("baseline_stability", {})
+        lab = DIR_LABEL.get(directions.get(key, "12"), key)
+        if not bs:
+            continue
+        if bs.get("stable", True):
+            stab_bits.append(f"{lab} baseline OK")
+        else:
+            stab_bits.append(
+                f"{lab} baseline DRIFT {format_p(bs.get('omnibus_p'))}"
+            )
+    title = "Temporal clusters (bridge missing + 1 ns; * = sig.)"
+    if stab_bits:
+        title += "  |  " + "; ".join(stab_bits)
+    ax.set_title(title, fontsize=8, color="0.25", loc="left")
     style_pub_ax(ax)
     ax.tick_params(axis="x", labelbottom=False)
 
@@ -1442,14 +1587,14 @@ def _stats_lines_for_keys(
     ylabels = data["ylabels"]
     lines: list[str] = [
         "Plasticity stats companion (exploratory bundle)",
-        "1) Omnibus over time (LMM / cluster-OLS / KW).",
-        "2) Post-hoc each t>0 vs pooled baseline — ONE test per curve "
-        "(auto: Shapiro on baseline → Welch or Mann–Whitney for all times); "
-        "raw/FDR/Holm in table (not drawn as raw stars on main plot).",
-        "3) Temporal CLUSTER: consecutive raw-p<0.05 on (y−baseline); "
-        "one cluster-p via sign-flip perm — finds sustained OR transient chunks.",
-        "4) AUC: per-pair trapezoid of (y−baseline) for all t>0; Wilcoxon vs 0 "
-        "(signed + negative-only). No predefined epochs.",
+        "1) Baseline stability (t≤0 only): omnibus + early vs late — "
+        "if unstable, pooling baseline is questionable.",
+        "2) Omnibus over all time (LMM / cluster-OLS / KW).",
+        "3) Post-hoc each t>0 vs pooled baseline — ONE test per curve; "
+        "stars on plot = FDR (raw/Holm in table).",
+        "4) Temporal CLUSTER: sig times bridged across missing + up to "
+        f"{CLUSTER_MAX_GAP} ns gap; cluster-p via sign-flip.",
+        "5) AUC signed + neg-only; Wilcoxon vs 0.",
         f"Stars on main plot: --p-adjust={P_ADJUST_METHOD!r}"
         + (" + omnibus gate." if USE_OMNIBUS_GATE else "."),
         "",
@@ -1459,9 +1604,20 @@ def _stats_lines_for_keys(
             continue
         st = stats_by_key[key]
         om = st["omnibus"]
+        bs = st.get("baseline_stability", {})
         ylab = ylabels.get(key, key)
+        stab = "stable" if bs.get("stable", True) else "DRIFT"
         lines.append(
-            f"{key} ({ylab}): omnibus {om.get('omnibus_method', '?')} "
+            f"{key} ({ylab}): baseline {stab} "
+            f"(omnibus {bs.get('omnibus_method', '?')} "
+            f"{format_p(bs.get('omnibus_p'))}; "
+            f"early {bs.get('early_t', float('nan')):g} vs late "
+            f"{bs.get('late_t', float('nan')):g} "
+            f"{format_p(bs.get('early_late_p'))})"
+            + (f" [{bs.get('note')}]" if bs.get("note") and "DRIFT" in str(bs.get("note")) else "")
+        )
+        lines.append(
+            f"  full-curve omnibus {om.get('omnibus_method', '?')} "
             f"{format_p(om.get('omnibus_p'))} "
             f"(stat={om.get('omnibus_stat', float('nan')):.3g}, "
             f"df={om.get('omnibus_df')}"
@@ -1644,6 +1800,8 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
                     else f"omnibus n/a ({om.get('omnibus_note', '')})"
                 )
                 auc_s = st.get("auc", {}).get("signed", {})
+                bs = st.get("baseline_stability", {})
+                stab = "OK" if bs.get("stable", True) else "DRIFT"
                 clus = st.get("cluster", {}).get("clusters", [])
                 cl_txt = (
                     "; ".join(
@@ -1655,7 +1813,8 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
                     else "none"
                 )
                 print(
-                    f"  [{key}] {gate_txt}; "
+                    f"  [{key}] baseline {stab} "
+                    f"{format_p(bs.get('omnibus_p'))}; {gate_txt}; "
                     f"AUC {format_p(auc_s.get('p'))} {auc_s.get('stars', '')}; "
                     f"clusters: {cl_txt}; baseline n={st['baseline_n']}; "
                     f"post ({st['adjust']}): "
