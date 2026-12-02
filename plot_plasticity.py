@@ -1110,22 +1110,6 @@ def _plot_metric_curves(
     ax.axvline(0.0, color="0.35", lw=1.0, ls="--", zorder=1)
     ax.axhline(1.0, color="0.35", lw=1.0, ls=":", zorder=1)
 
-    # Cluster shades first (no text labels — avoids overlap; details in stats fig)
-    for key in present:
-        st = stats_by_key.get(key, {})
-        dtag = directions.get(key, "12")
-        color = DIR_COLOR.get(dtag, COLOR_12)
-        for cl in st.get("cluster", {}).get("clusters", []):
-            if not cl.get("sig"):
-                continue
-            ax.axvspan(
-                cl["t0"] - 0.35,
-                cl["t1"] + 0.35,
-                color=color,
-                alpha=0.12,
-                zorder=1,
-            )
-
     handles = []
     for key in present:
         mat = metrics[key]
@@ -1248,72 +1232,204 @@ def _plot_metric_curves(
     return {"t_min": t_min, "t_max": t_max, "present": present}
 
 
+def _plot_cluster_strip(
+    ax,
+    times: np.ndarray,
+    keys: list[str],
+    data: dict,
+    stats_by_key: dict[str, dict],
+    *,
+    t_min: float | None,
+    t_max: float | None,
+):
+    """
+    Separate cluster lane(s): show where temporal clusters sit (sig = solid,
+    non-sig candidates = light). Keeps the main time-course uncluttered.
+    """
+    directions = data["directions"]
+    present = [k for k in keys if k in stats_by_key]
+    if not present:
+        ax.set_visible(False)
+        return
+    if t_min is None or t_max is None:
+        t_min = float(np.nanmin(times))
+        t_max = float(np.nanmax(times))
+
+    ax.axvline(0.0, color="0.35", lw=0.8, ls="--", zorder=1)
+    ax.axvspan(t_min, 0.0, color=BASELINE_SPAN, zorder=0)
+
+    yticks, ylabels = [], []
+    any_cluster = False
+    for row, key in enumerate(present):
+        dtag = directions.get(key, "12")
+        color = DIR_COLOR.get(dtag, COLOR_12)
+        yticks.append(row)
+        ylabels.append(DIR_LABEL.get(dtag, key))
+        # baseline lane
+        ax.plot([t_min, t_max], [row, row], color="0.85", lw=4, solid_capstyle="butt", zorder=1)
+        for cl in stats_by_key[key].get("cluster", {}).get("clusters", []):
+            any_cluster = True
+            sig = bool(cl.get("sig"))
+            x0, x1 = float(cl["t0"]), float(cl["t1"])
+            # pad thin single-point clusters
+            if abs(x1 - x0) < 1e-9:
+                x0, x1 = x0 - 0.4, x1 + 0.4
+            ax.plot(
+                [x0, x1],
+                [row, row],
+                color=color,
+                lw=7 if sig else 4,
+                alpha=0.95 if sig else 0.35,
+                solid_capstyle="butt",
+                zorder=3,
+            )
+            ax.text(
+                0.5 * (x0 + x1),
+                row + 0.28,
+                f"{format_p(cl['p'])}"
+                + (" *" if sig else "")
+                + f" {cl.get('direction', '')}",
+                ha="center",
+                va="bottom",
+                fontsize=7,
+                color=color,
+                zorder=4,
+            )
+
+    if not any_cluster:
+        ax.text(
+            0.5,
+            0.5,
+            "no clusters (no consecutive raw p<0.05)",
+            ha="center",
+            va="center",
+            transform=ax.transAxes,
+            fontsize=8,
+            color="0.45",
+        )
+
+    ax.set_yticks(yticks)
+    ax.set_yticklabels(ylabels, fontsize=8)
+    ax.set_ylim(-0.55, max(len(present) - 1, 0) + 0.7)
+    ax.set_xlim(t_min - 0.3, t_max + 0.3)
+    ax.set_xlabel("")
+    ax.set_title(
+        "Temporal clusters (sign-flip p; * = cluster sig.)",
+        fontsize=8,
+        color="0.25",
+        loc="left",
+    )
+    style_pub_ax(ax)
+    ax.tick_params(axis="x", labelbottom=False)
+
+
 def _plot_auc_strip(ax, keys: list[str], data: dict, stats_by_key: dict[str, dict]):
-    """Dedicated AUC panel under the time-course (visible mean±SEM + p)."""
+    """Dedicated AUC panel: signed + neg-only (down-only) mean±SEM + p."""
     directions = data["directions"]
     present = [k for k in keys if k in stats_by_key]
     if not present:
         ax.set_visible(False)
         return
 
-    xs, means, sems, colors, labels, stars, ps = [], [], [], [], [], [], []
-    for i, key in enumerate(present):
+    # Grouped bars: for each direction, signed and neg-only
+    labels = []
+    series = []  # list of (means, sems, ps, stars, colors, hatch)
+    # collect in direction order
+    entries = []
+    for key in present:
         st = stats_by_key[key]
-        block = st.get("auc", {}).get("signed", {})
-        if block.get("n", 0) < 2 or not np.isfinite(block.get("mean", float("nan"))):
-            continue
         dtag = directions.get(key, "12")
-        xs.append(i)
-        means.append(float(block["mean"]))
-        sems.append(float(block.get("sem", 0.0) or 0.0))
-        colors.append(DIR_COLOR.get(dtag, COLOR_12))
-        labels.append(DIR_LABEL.get(dtag, key))
-        stars.append(block.get("stars", "ns"))
-        ps.append(block.get("p"))
+        color = DIR_COLOR.get(dtag, COLOR_12)
+        label = DIR_LABEL.get(dtag, key)
+        signed = st.get("auc", {}).get("signed", {})
+        neg = st.get("auc", {}).get("neg", {})
+        entries.append((label, color, signed, neg))
 
-    ax.axhline(0.0, color="0.5", lw=0.8, ls=":")
-    if not xs:
+    if not entries:
         ax.text(0.5, 0.5, "AUC n/a", ha="center", va="center", transform=ax.transAxes)
-        ax.set_yticks([])
-        ax.set_xticks([])
         return
 
-    ax.bar(
-        xs,
-        means,
-        yerr=sems,
-        color=colors,
-        alpha=0.75,
-        width=0.55,
+    ax.axhline(0.0, color="0.5", lw=0.8, ls=":")
+    n = len(entries)
+    x = np.arange(n, dtype=float)
+    width = 0.36
+    # signed
+    m_s, s_s, p_s, st_s, c_s = [], [], [], [], []
+    m_n, s_n, p_n, st_n, c_n = [], [], [], [], []
+    labs = []
+    for label, color, signed, neg in entries:
+        labs.append(label)
+        m_s.append(float(signed.get("mean", np.nan)))
+        s_s.append(float(signed.get("sem", 0.0) or 0.0))
+        p_s.append(signed.get("p"))
+        st_s.append(signed.get("stars", "ns"))
+        c_s.append(color)
+        m_n.append(float(neg.get("mean", np.nan)))
+        s_n.append(float(neg.get("sem", 0.0) or 0.0))
+        p_n.append(neg.get("p"))
+        st_n.append(neg.get("stars", "ns"))
+        c_n.append(color)
+
+    bars1 = ax.bar(
+        x - width / 2,
+        m_s,
+        width,
+        yerr=s_s,
+        color=c_s,
+        alpha=0.8,
         edgecolor="0.2",
         linewidth=0.5,
-        capsize=3,
-        error_kw={"lw": 1.0},
+        capsize=2.5,
+        label="signed AUC",
+        error_kw={"lw": 0.9},
     )
-    y_span = max(abs(float(np.nanmax(np.add(means, sems)))),
-                 abs(float(np.nanmin(np.subtract(means, sems)))),
-                 0.05)
-    for x, m, s, star, p in zip(xs, means, sems, stars, ps):
-        y_txt = m + (s if m >= 0 else -s)
-        off = 0.08 * y_span if m >= 0 else -0.08 * y_span
-        ax.text(
-            x,
-            y_txt + off,
-            f"{format_p(p)} {star if star != 'ns' else ''}".strip(),
-            ha="center",
-            va="bottom" if m >= 0 else "top",
-            fontsize=8,
-            color="0.15",
-        )
-    ax.set_xticks(xs)
-    ax.set_xticklabels(labels, fontsize=8)
+    bars2 = ax.bar(
+        x + width / 2,
+        m_n,
+        width,
+        yerr=s_n,
+        color=c_n,
+        alpha=0.45,
+        edgecolor="0.2",
+        linewidth=0.5,
+        hatch="///",
+        capsize=2.5,
+        label="neg-only AUC",
+        error_kw={"lw": 0.9},
+    )
+
+    def _annotate(xs, means, sems, ps, stars):
+        finite = [abs(m) + abs(s) for m, s in zip(means, sems) if np.isfinite(m)]
+        y_span = max(finite) if finite else 0.05
+        y_span = max(y_span, 0.05)
+        for xi, m, s, p, star in zip(xs, means, sems, ps, stars):
+            if not np.isfinite(m):
+                continue
+            y_txt = m + (s if m >= 0 else -s)
+            off = 0.1 * y_span if m >= 0 else -0.1 * y_span
+            ax.text(
+                xi,
+                y_txt + off,
+                f"{format_p(p)}" + (f" {star}" if star and star != "ns" else ""),
+                ha="center",
+                va="bottom" if m >= 0 else "top",
+                fontsize=7,
+                color="0.15",
+            )
+
+    _annotate(x - width / 2, m_s, s_s, p_s, st_s)
+    _annotate(x + width / 2, m_n, s_n, p_n, st_n)
+
+    ax.set_xticks(x)
+    ax.set_xticklabels(labs, fontsize=8)
     ax.set_ylabel("AUC\n(norm·min)", fontsize=8)
     ax.set_title(
-        r"Signed AUC of $(y-\mathrm{baseline})$ for $t>0$ (Wilcoxon vs 0)",
+        r"AUC of $(y-\mathrm{baseline})$ for $t>0$: signed (solid) vs neg-only / down (hatched)",
         fontsize=8,
         color="0.25",
         loc="left",
     )
+    ax.legend(frameon=False, fontsize=7, loc="best")
     style_pub_ax(ax)
 
 
@@ -1555,21 +1671,32 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
 
             n_panels = len(panels)
             fig_w = 5.4 * n_panels + 0.6
-            fig = plt.figure(figsize=(fig_w, 6.2), constrained_layout=True)
-            gs = fig.add_gridspec(2, n_panels, height_ratios=[3.4, 1.15], hspace=0.18)
+            fig = plt.figure(figsize=(fig_w, 7.4), constrained_layout=True)
+            gs = fig.add_gridspec(
+                3, n_panels, height_ratios=[3.2, 0.95, 1.25], hspace=0.22
+            )
             for col, group in enumerate(panels):
                 ax = fig.add_subplot(gs[0, col])
-                ax_auc = fig.add_subplot(gs[1, col])
-                _plot_metric_curves(
+                ax_cl = fig.add_subplot(gs[1, col])
+                ax_auc = fig.add_subplot(gs[2, col])
+                info = _plot_metric_curves(
                     ax, times, group, data, stats_by_key, show_n=True
+                )
+                _plot_cluster_strip(
+                    ax_cl,
+                    times,
+                    group,
+                    data,
+                    stats_by_key,
+                    t_min=info.get("t_min"),
+                    t_max=info.get("t_max"),
                 )
                 _plot_auc_strip(ax_auc, group, data, stats_by_key)
             fig.suptitle(
                 title
                 + "\n"
-                r"grey = baseline ($t\leq 0$); dashed $t=0$; dotted $y=1$; "
-                r"band = SEM; stars = FDR vs baseline; shade = sig. cluster; "
-                r"$n$ above x-axis; bottom = AUC",
+                r"top: mean$\pm$SEM, FDR stars, $n$ above x; "
+                r"middle: temporal clusters; bottom: AUC (signed + neg-only)",
                 fontsize=11,
                 color="0.15",
             )
