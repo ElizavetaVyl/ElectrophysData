@@ -24,7 +24,8 @@ Baseline: t ≤ 0. Omnibus / post-hoc / cluster / AUC always computed.
 Main figure: mean±SEM + FDR stars + cluster shade + n; AUC strip below.
 Post-hoc uses ONE test per curve (--posthoc auto|welch|mw).
 Companion *_stats.png keeps full tables.
-`windows` per category reserved for epoch marks (coming next).
+Stim/drug windows shaded per category (μM labels); AUC includes pos-only
+(potentiation) and neg-only (depression).
 
 CLI:
   python plot_plasticity.py --folder PATH
@@ -61,19 +62,38 @@ EXCEL_NAME_ALIASES = (
 FIGURES_DIR_NAME = "plasticity figures"
 
 # Canonical plasticity categories / Excel sheet names (aliases for fuzzy match).
-# `windows` reserved for epoch marks you will send next (baseline / stim / post…).
+# `windows`: list of {kind, t0, t1|None, label}. t1=None → open to axis end.
+# kind "stim" / "stim2" pick colours (see WINDOW_COLORS).
+_WIN_STIM_3 = [{"kind": "stim", "t0": 0.0, "t1": 3.0, "label": "stimulation"}]
+_WIN_STIM_5 = [{"kind": "stim", "t0": 0.0, "t1": 5.0, "label": "stimulation"}]
+_WIN_STIM_20 = [{"kind": "stim", "t0": 0.0, "t1": 20.0, "label": "stimulation"}]
+_WIN_TOTAL_BLOCK = [
+    {
+        "kind": "stim",
+        "t0": 0.0,
+        "t1": 15.0,
+        "label": "DNQX 10 μM + APV 50 μM",
+    },
+    {
+        "kind": "stim2",
+        "t0": 15.0,
+        "t1": None,  # remainder of recording
+        "label": "+Mefloquine 50 μM",
+    },
+]
+
 PLASTICITY_CATEGORIES: list[dict] = [
     {
         "id": "alt_young",
         "label": "Alternating (young)",
         "sheets": ("Alternating (young)", "Alternating(young)", "alternating (young)"),
-        "windows": None,
+        "windows": _WIN_STIM_3,
     },
     {
         "id": "alt_old",
         "label": "Alternating (old)",
         "sheets": ("Alternating (old)", "Alternating(old)", "alternating (old)"),
-        "windows": None,
+        "windows": _WIN_STIM_3,
     },
     {
         "id": "dps_young",
@@ -131,25 +151,25 @@ PLASTICITY_CATEGORIES: list[dict] = [
         "id": "mas7_young",
         "label": "MAS7 (young)",
         "sheets": ("MAS7 (young)", "MAS7(young)", "mas7 (young)"),
-        "windows": None,
+        "windows": _WIN_STIM_20,
     },
     {
         "id": "mas7_old",
         "label": "MAS7 (old)",
         "sheets": ("MAS7(old)", "MAS7 (old)", "mas7(old)", "mas7 (old)"),
-        "windows": None,
+        "windows": _WIN_STIM_20,
     },
     {
         "id": "dhpg_young",
         "label": "DHPG (young)",
         "sheets": ("DHPG (young)", "DHPG(young)", "dhpg (young)"),
-        "windows": None,
+        "windows": _WIN_STIM_5,
     },
     {
         "id": "dhpg_old",
         "label": "DHPG (old)",
         "sheets": ("DHPG (old)", "DHPG(old)", "dhpg (old)"),
-        "windows": None,
+        "windows": _WIN_STIM_5,
     },
     {
         "id": "meflo25",
@@ -167,7 +187,7 @@ PLASTICITY_CATEGORIES: list[dict] = [
         "id": "total_block",
         "label": "Total Block",
         "sheets": ("Total Block", "TotalBlock", "total block"),
-        "windows": None,
+        "windows": _WIN_TOTAL_BLOCK,
     },
 ]
 DEFAULT_SHEET = PLASTICITY_CATEGORIES[0]["label"]
@@ -207,6 +227,15 @@ COLOR_21 = "#8E24AA"
 COLOR_MEAN = "0.15"
 COLOR_N = "0.45"
 BASELINE_SPAN = (0.92, 0.92, 0.92, 0.55)
+# Stimulation / drug epochs (RGBA)
+STIM_SPAN = (0.78, 0.90, 0.98, 0.45)  # soft blue — primary stimulation
+STIM2_SPAN = (0.86, 0.95, 0.82, 0.50)  # soft green — second drug phase
+WINDOW_COLORS = {
+    "stim": STIM_SPAN,
+    "stim2": STIM2_SPAN,
+    "drug": STIM_SPAN,
+    "drug2": STIM2_SPAN,
+}
 
 # ---------------------------------------------------------------------------
 # Metric catalogue: (key, header aliases, ylabel, direction tag for colour)
@@ -378,6 +407,46 @@ def _slugify_sheet(name: str) -> str:
     return s or "sheet"
 
 
+def _draw_category_windows(
+    ax,
+    windows: list[dict] | None,
+    *,
+    t_min: float,
+    t_max: float,
+    zorder: float = 0,
+) -> list:
+    """Shade stim/drug epochs; return legend Patch handles (deduped by label)."""
+    from matplotlib.patches import Patch
+
+    if not windows:
+        return []
+    handles = []
+    seen: set[str] = set()
+    for w in windows:
+        t0 = float(w.get("t0", 0.0))
+        t1 = w.get("t1")
+        t1 = float(t_max) if t1 is None else float(t1)
+        if t1 <= t_min or t0 >= t_max:
+            continue
+        t0_c = max(t0, t_min)
+        t1_c = min(t1, t_max)
+        kind = str(w.get("kind", "stim"))
+        color = WINDOW_COLORS.get(kind, STIM_SPAN)
+        ax.axvspan(t0_c, t1_c, color=color, zorder=zorder, lw=0)
+        label = str(w.get("label", "stimulation"))
+        if label not in seen:
+            seen.add(label)
+            handles.append(
+                Patch(
+                    facecolor=(*color[:3], min(0.85, color[3] + 0.25)),
+                    edgecolor="0.45",
+                    linewidth=0.4,
+                    label=label,
+                )
+            )
+    return handles
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -466,7 +535,7 @@ def _ask_sheets_tk(catalog: list[dict], out_dir: Path) -> list[str] | None:
             "Choose plasticity sheets to plot.\n"
             "Missing sheets are listed but disabled.\n"
             f"Output: {out_dir}/<sheet-name>/\n"
-            "Time windows per category will be added next."
+            "Stimulation windows (when set) are shaded on each figure."
         ),
         justify=tk.LEFT,
     ).pack(anchor=tk.W, pady=(0, 8))
@@ -1466,7 +1535,9 @@ def temporal_cluster_stats(
 def auc_post_stats(mat: np.ndarray, times: np.ndarray) -> dict:
     """
     Epoch-free summary: per-pair signed AUC of (y − baseline_mean) for t>0
-    (trapezoid over time in minutes). Also negative-only AUC (depression area).
+    (trapezoid over time in minutes), plus:
+      pos-only — potentiation / growth area (deviations above baseline)
+      neg-only — depression area (deviations below baseline)
     Group test: Wilcoxon signed-rank of AUCs vs 0.
     """
     times = np.asarray(times, dtype=float)
@@ -1476,6 +1547,7 @@ def auc_post_stats(mat: np.ndarray, times: np.ndarray) -> dict:
     bmean = _sample_baseline_means(mat, times)
     n_samp = mat.shape[1]
     auc_signed = np.full(n_samp, np.nan, dtype=float)
+    auc_pos = np.full(n_samp, np.nan, dtype=float)
     auc_neg = np.full(n_samp, np.nan, dtype=float)
 
     def _trapz(y, x):
@@ -1492,8 +1564,8 @@ def auc_post_stats(mat: np.ndarray, times: np.ndarray) -> dict:
         dev = y[ok] - float(bmean[s])
         tt = t_post[ok]
         auc_signed[s] = _trapz(dev, tt)
-        neg = np.minimum(dev, 0.0)
-        auc_neg[s] = _trapz(neg, tt)
+        auc_pos[s] = _trapz(np.maximum(dev, 0.0), tt)
+        auc_neg[s] = _trapz(np.minimum(dev, 0.0), tt)
 
     def _test_auc(vals: np.ndarray) -> dict:
         x = vals[np.isfinite(vals)]
@@ -1526,14 +1598,21 @@ def auc_post_stats(mat: np.ndarray, times: np.ndarray) -> dict:
         return out
 
     signed = _test_auc(auc_signed)
+    pos = _test_auc(auc_pos)
     neg = _test_auc(auc_neg)
     return {
         "auc_signed": auc_signed,
+        "auc_pos": auc_pos,
         "auc_neg": auc_neg,
         "signed": signed,
+        "pos": pos,
         "neg": neg,
         "unit": "norm·min",
-        "note": "AUC of (y − pair baseline mean) for t>0; neg = only below baseline",
+        "note": (
+            "AUC of (y − pair baseline mean) for t>0; "
+            "pos = only above baseline (potentiation); "
+            "neg = only below baseline (depression)"
+        ),
     }
 
 
@@ -1591,6 +1670,9 @@ def _plot_metric_curves(
     t_max = choose_axis_t_max(times, n_at_t)
 
     ax.axvspan(t_min, 0.0, color=BASELINE_SPAN, zorder=0)
+    win_handles = _draw_category_windows(
+        ax, data.get("windows"), t_min=t_min, t_max=t_max, zorder=0
+    )
     ax.axvline(0.0, color="0.35", lw=1.0, ls="--", zorder=1)
     ax.axhline(1.0, color="0.35", lw=1.0, ls=":", zorder=1)
 
@@ -1694,7 +1776,8 @@ def _plot_metric_curves(
     ax.tick_params(axis="x", pad=2)
     ax.set_xlabel("Time [min]", labelpad=10)
     ax.set_ylabel(_family_ylabel(present[0], ylabels, present))
-    ax.legend(handles=handles, frameon=False, fontsize=8, loc="upper right")
+    legend_handles = list(win_handles) + list(handles)
+    ax.legend(handles=legend_handles, frameon=False, fontsize=8, loc="upper right")
     style_pub_ax(ax)
 
     if show_n:
@@ -1741,6 +1824,9 @@ def _plot_cluster_strip(
 
     ax.axvline(0.0, color="0.35", lw=0.8, ls="--", zorder=1)
     ax.axvspan(t_min, 0.0, color=BASELINE_SPAN, zorder=0)
+    _draw_category_windows(
+        ax, data.get("windows"), t_min=t_min, t_max=t_max, zorder=0
+    )
 
     yticks, ylabels = [], []
     any_cluster = False
@@ -1819,26 +1905,29 @@ def _plot_cluster_strip(
 
 
 def _plot_auc_strip(ax, keys: list[str], data: dict, stats_by_key: dict[str, dict]):
-    """Dedicated AUC panel: signed + neg-only (down-only) mean±SEM + p."""
+    """Dedicated AUC panel: signed + pos-only (up) + neg-only (down)."""
     directions = data["directions"]
     present = [k for k in keys if k in stats_by_key]
     if not present:
         ax.set_visible(False)
         return
 
-    # Grouped bars: for each direction, signed and neg-only
-    labels = []
-    series = []  # list of (means, sems, ps, stars, colors, hatch)
-    # collect in direction order
     entries = []
     for key in present:
         st = stats_by_key[key]
         dtag = directions.get(key, "12")
         color = DIR_COLOR.get(dtag, COLOR_12)
         label = DIR_LABEL.get(dtag, key)
-        signed = st.get("auc", {}).get("signed", {})
-        neg = st.get("auc", {}).get("neg", {})
-        entries.append((label, color, signed, neg))
+        auc = st.get("auc", {})
+        entries.append(
+            (
+                label,
+                color,
+                auc.get("signed", {}),
+                auc.get("pos", {}),
+                auc.get("neg", {}),
+            )
+        )
 
     if not entries:
         ax.text(0.5, 0.5, "AUC n/a", ha="center", va="center", transform=ax.transAxes)
@@ -1847,49 +1936,68 @@ def _plot_auc_strip(ax, keys: list[str], data: dict, stats_by_key: dict[str, dic
     ax.axhline(0.0, color="0.5", lw=0.8, ls=":")
     n = len(entries)
     x = np.arange(n, dtype=float)
-    width = 0.36
-    # signed
+    width = 0.24
     m_s, s_s, p_s, st_s, c_s = [], [], [], [], []
+    m_p, s_p, p_p, st_p, c_p = [], [], [], [], []
     m_n, s_n, p_n, st_n, c_n = [], [], [], [], []
     labs = []
-    for label, color, signed, neg in entries:
+    for label, color, signed, pos, neg in entries:
         labs.append(label)
         m_s.append(float(signed.get("mean", np.nan)))
         s_s.append(float(signed.get("sem", 0.0) or 0.0))
         p_s.append(signed.get("p"))
         st_s.append(signed.get("stars", "ns"))
         c_s.append(color)
+        m_p.append(float(pos.get("mean", np.nan)))
+        s_p.append(float(pos.get("sem", 0.0) or 0.0))
+        p_p.append(pos.get("p"))
+        st_p.append(pos.get("stars", "ns"))
+        c_p.append(color)
         m_n.append(float(neg.get("mean", np.nan)))
         s_n.append(float(neg.get("sem", 0.0) or 0.0))
         p_n.append(neg.get("p"))
         st_n.append(neg.get("stars", "ns"))
         c_n.append(color)
 
-    bars1 = ax.bar(
-        x - width / 2,
+    ax.bar(
+        x - width,
         m_s,
         width,
         yerr=s_s,
         color=c_s,
-        alpha=0.8,
+        alpha=0.85,
         edgecolor="0.2",
         linewidth=0.5,
-        capsize=2.5,
-        label="signed AUC",
+        capsize=2.0,
+        label="signed",
         error_kw={"lw": 0.9},
     )
-    bars2 = ax.bar(
-        x + width / 2,
+    ax.bar(
+        x,
+        m_p,
+        width,
+        yerr=s_p,
+        color=c_p,
+        alpha=0.55,
+        edgecolor="0.2",
+        linewidth=0.5,
+        hatch="..",
+        capsize=2.0,
+        label="pos-only (↑ pot.)",
+        error_kw={"lw": 0.9},
+    )
+    ax.bar(
+        x + width,
         m_n,
         width,
         yerr=s_n,
         color=c_n,
-        alpha=0.45,
+        alpha=0.40,
         edgecolor="0.2",
         linewidth=0.5,
         hatch="///",
-        capsize=2.5,
-        label="neg-only AUC",
+        capsize=2.0,
+        label="neg-only (↓ dep.)",
         error_kw={"lw": 0.9},
     )
 
@@ -1908,23 +2016,24 @@ def _plot_auc_strip(ax, keys: list[str], data: dict, stats_by_key: dict[str, dic
                 f"{format_p(p)}" + (f" {star}" if star and star != "ns" else ""),
                 ha="center",
                 va="bottom" if m >= 0 else "top",
-                fontsize=7,
+                fontsize=6.5,
                 color="0.15",
             )
 
-    _annotate(x - width / 2, m_s, s_s, p_s, st_s)
-    _annotate(x + width / 2, m_n, s_n, p_n, st_n)
+    _annotate(x - width, m_s, s_s, p_s, st_s)
+    _annotate(x, m_p, s_p, p_p, st_p)
+    _annotate(x + width, m_n, s_n, p_n, st_n)
 
     ax.set_xticks(x)
     ax.set_xticklabels(labs, fontsize=8)
     ax.set_ylabel("AUC\n(norm·min)", fontsize=8)
     ax.set_title(
-        r"AUC of $(y-\mathrm{baseline})$ for $t>0$: signed (solid) vs neg-only / down (hatched)",
+        r"AUC $(y-\mathrm{baseline})$, $t>0$: signed · pos-only (potentiation) · neg-only (depression)",
         fontsize=8,
         color="0.25",
         loc="left",
     )
-    ax.legend(frameon=False, fontsize=7, loc="best")
+    ax.legend(frameon=False, fontsize=7, loc="best", ncol=3)
     style_pub_ax(ax)
 
 
@@ -1944,7 +2053,8 @@ def _stats_lines_for_keys(
         "stars on plot = FDR (raw/Holm in table).",
         "4) Temporal CLUSTER: sig times bridged across missing + up to "
         f"{CLUSTER_MAX_GAP} ns gap; cluster-p via sign-flip.",
-        "5) AUC signed + neg-only; Wilcoxon vs 0.",
+        "5) AUC signed + pos-only (potentiation) + neg-only (depression); "
+        "Wilcoxon vs 0.",
         f"Stars on main plot: --p-adjust={P_ADJUST_METHOD!r}"
         + (" + omnibus gate." if USE_OMNIBUS_GATE else "."),
         "",
@@ -1980,7 +2090,11 @@ def _stats_lines_for_keys(
         )
         # AUC
         auc = st.get("auc", {})
-        for tag, block in (("signed", auc.get("signed", {})), ("neg-only", auc.get("neg", {}))):
+        for tag, block in (
+            ("signed", auc.get("signed", {})),
+            ("pos-only", auc.get("pos", {})),
+            ("neg-only", auc.get("neg", {})),
+        ):
             if not block:
                 continue
             lines.append(
@@ -2112,8 +2226,16 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
     sheet = data.get("sheet", DEFAULT_SHEET)
     sheet_label = data.get("category_label", sheet)
     print(f"\nPlasticity figures (sheet {sheet!r}):")
-    if data.get("windows") is None:
-        print("  (category time windows not set yet — using full timeline)")
+    wins = data.get("windows")
+    if wins:
+        bits = []
+        for w in wins:
+            t1 = w.get("t1")
+            t1s = "end" if t1 is None else f"{t1:g}"
+            bits.append(f"{w.get('label', w.get('kind'))} [{w.get('t0', 0):g}…{t1s}]")
+        print("  windows: " + "; ".join(bits))
+    else:
+        print("  (no stim/drug window defined for this category)")
     print(
         "Stats: omnibus always computed (LMM / cluster-OLS / KW); "
         "post-hoc always computed (each t>0 vs pooled baseline); "
@@ -2123,7 +2245,7 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
             if USE_OMNIBUS_GATE
             else " (not gated by omnibus)"
         )
-        + "; cluster + AUC always computed; companion *_stats.png."
+        + "; cluster + AUC (signed/pos/neg) always computed; companion *_stats.png."
     )
 
     with plt.rc_context(
@@ -2134,7 +2256,7 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
         }
     ):
         for outfile, title_tmpl, panels in FIGURE_LAYOUTS:
-            title = title_tmpl.format(sheet=sheet_label)
+            title = title_tmpl.replace("{sheet}", sheet_label)
             keys_needed = [k for group in panels for k in group]
             present_keys = [k for k in keys_needed if k in data["metrics"]]
             if not present_keys:
@@ -2153,7 +2275,10 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
                     if np.isfinite(om.get("omnibus_p", float("nan")))
                     else f"omnibus n/a ({om.get('omnibus_note', '')})"
                 )
-                auc_s = st.get("auc", {}).get("signed", {})
+                auc = st.get("auc", {})
+                auc_s = auc.get("signed", {})
+                auc_p = auc.get("pos", {})
+                auc_n = auc.get("neg", {})
                 bs = st.get("baseline_stability", {})
                 stab = "OK" if bs.get("stable", True) else "DRIFT"
                 clus = st.get("cluster", {}).get("clusters", [])
@@ -2169,7 +2294,9 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
                 print(
                     f"  [{key}] baseline {stab} "
                     f"{format_p(bs.get('omnibus_p'))}; {gate_txt}; "
-                    f"AUC {format_p(auc_s.get('p'))} {auc_s.get('stars', '')}; "
+                    f"AUC signed {format_p(auc_s.get('p'))} {auc_s.get('stars', '')}"
+                    f" / pos {format_p(auc_p.get('p'))} {auc_p.get('stars', '')}"
+                    f" / neg {format_p(auc_n.get('p'))} {auc_n.get('stars', '')}; "
                     f"clusters: {cl_txt}; baseline n={st['baseline_n']}; "
                     f"post ({st['adjust']}): "
                     + ", ".join(
@@ -2209,7 +2336,7 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
                 title
                 + "\n"
                 r"top: mean$\pm$SEM, FDR stars, $n$ above x; "
-                r"middle: temporal clusters; bottom: AUC (signed + neg-only)",
+                r"middle: temporal clusters; bottom: AUC (signed / pos / neg)",
                 fontsize=11,
                 color="0.15",
             )
