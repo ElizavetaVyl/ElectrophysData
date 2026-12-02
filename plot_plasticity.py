@@ -16,10 +16,10 @@ Sheet (first version):
 Output:
   <data_folder>/plasticity figures/
 
-Baseline: t ≤ 0. Omnibus time effect always computed (reported). Post-hoc
-each t>0 vs pooled baseline always computed; stars on main plot by default
-are not gated by omnibus (--omnibus to gate). Companion *_stats.png for
-every figure (table + -log10 raw-p bars). Mean ± SEM as line + shaded band.
+Baseline: t ≤ 0. Omnibus / post-hoc / cluster / AUC always computed.
+Main figure: clean mean±SEM + cluster shade + n; AUC strip below
+(no raw-p stars by default). Post-hoc uses ONE test per curve
+(--posthoc auto|welch|mw). Companion *_stats.png keeps full tables.
 
 CLI:
   python plot_plasticity.py --folder PATH
@@ -70,6 +70,8 @@ SHAPIRO_ALPHA = 0.05
 P_ADJUST_METHOD = "none"
 # Draw individual pair traces (thin). Off by default — mean ± SEM band instead.
 SHOW_INDIVIDUAL_TRACES = False
+# Pointwise raw/FDR/Holm stars on the main time-course (off — too noisy / overlaps).
+SHOW_POINTWISE_STARS = False
 # Extra gate: if True, hide post-hoc stars when omnibus is ns.
 # Default False: always compute & show post-hoc; omnibus still reported.
 USE_OMNIBUS_GATE = False
@@ -78,6 +80,9 @@ OMNIBUS_ALPHA = 0.05
 CLUSTER_ALPHA = 0.05
 CLUSTER_N_PERM = 999
 CLUSTER_SEED = 0
+# Post-hoc test policy: one method for ALL post times of a curve.
+# "auto" = Shapiro on baseline pool once → Welch if normal else Mann–Whitney.
+POSTHOC_TEST = "auto"  # "auto" | "welch" | "mw"
 
 # Direction colours (aligned with general-properties warm→purple palette)
 COLOR_12 = "#D84315"
@@ -404,8 +409,27 @@ def shapiro_ok(x: np.ndarray) -> tuple[bool, float | None]:
         return False, None
 
 
-def compare_to_baseline(post: np.ndarray, baseline: np.ndarray) -> dict:
-    """Welch if both normal, else Mann–Whitney (unpaired)."""
+def choose_posthoc_method(baseline: np.ndarray, policy: str | None = None) -> str:
+    """
+    One test for all post times of a curve (do not mix Welch/MW across times).
+    auto: Shapiro on baseline pool → welch if normal else mw.
+    """
+    pol = (policy or POSTHOC_TEST).lower().strip()
+    if pol in ("welch", "t", "ttest"):
+        return "welch"
+    if pol in ("mw", "mannwhitney", "mann-whitney", "u"):
+        return "mw"
+    ok, _ = shapiro_ok(baseline)
+    return "welch" if ok else "mw"
+
+
+def compare_to_baseline(
+    post: np.ndarray,
+    baseline: np.ndarray,
+    *,
+    method: str = "mw",
+) -> dict:
+    """Unpaired post vs baseline with a *fixed* method for the whole curve."""
     a = np.asarray(post, dtype=float)
     b = np.asarray(baseline, dtype=float)
     a = a[np.isfinite(a)]
@@ -418,9 +442,8 @@ def compare_to_baseline(post: np.ndarray, baseline: np.ndarray) -> dict:
     }
     if len(a) < 2 or len(b) < 2:
         return out
-    na, _ = shapiro_ok(a)
-    nb, _ = shapiro_ok(b)
-    if na and nb and len(a) >= 2 and len(b) >= 2:
+    m = method.lower().strip()
+    if m == "welch":
         _stat, p = stats.ttest_ind(a, b, equal_var=False, nan_policy="omit")
         out["test"] = "Welch t-test"
         out["p"] = float(p)
@@ -748,6 +771,8 @@ def post_vs_baseline_stats(
     post_mask = times > 0
     baseline = mat[base_mask, :].ravel()
     baseline = baseline[np.isfinite(baseline)]
+    # One test family for every post time (no mixing Welch/MW along the curve)
+    posthoc_method = choose_posthoc_method(baseline)
 
     raw_p: list[float | None] = [None] * len(times)
     tests: list[str] = ["n/a"] * len(times)
@@ -760,7 +785,7 @@ def post_vs_baseline_stats(
         n_post[i] = int(len(post))
         if len(post) < 2 or len(baseline) < 2:
             continue
-        res = compare_to_baseline(post, baseline)
+        res = compare_to_baseline(post, baseline, method=posthoc_method)
         tests[i] = res["test"]
         raw_p[i] = res["p"] if np.isfinite(res["p"]) else None
 
@@ -816,6 +841,7 @@ def post_vs_baseline_stats(
         "omnibus": omni,
         "omnibus_gate": bool(omnibus_gate),
         "omnibus_gate_ok": bool(gate_ok),
+        "posthoc_method": posthoc_method,
         "cluster": cluster,
         "auc": auc,
     }
@@ -1065,6 +1091,7 @@ def _plot_metric_curves(
     *,
     show_n: bool = True,
 ):
+    """Clean time-course: mean±SEM, baseline guides, cluster shade. No raw-p stars."""
     metrics: dict[str, np.ndarray] = data["metrics"]
     ylabels: dict[str, str] = data["ylabels"]
     directions: dict[str, str] = data["directions"]
@@ -1072,18 +1099,32 @@ def _plot_metric_curves(
     present = [k for k in keys if k in metrics]
     if not present:
         ax.set_visible(False)
-        return
+        return {"t_min": None, "t_max": None}
 
-    # Combined n for axis limits / n digits: max n across curves at each time
     n_stack = np.vstack([_n_at_times(metrics[k]) for k in present])
     n_at_t = np.max(n_stack, axis=0)
     t_min = choose_axis_t_min(times, n_at_t)
     t_max = choose_axis_t_max(times, n_at_t)
 
-    # Baseline shading + guides
     ax.axvspan(t_min, 0.0, color=BASELINE_SPAN, zorder=0)
     ax.axvline(0.0, color="0.35", lw=1.0, ls="--", zorder=1)
     ax.axhline(1.0, color="0.35", lw=1.0, ls=":", zorder=1)
+
+    # Cluster shades first (no text labels — avoids overlap; details in stats fig)
+    for key in present:
+        st = stats_by_key.get(key, {})
+        dtag = directions.get(key, "12")
+        color = DIR_COLOR.get(dtag, COLOR_12)
+        for cl in st.get("cluster", {}).get("clusters", []):
+            if not cl.get("sig"):
+                continue
+            ax.axvspan(
+                cl["t0"] - 0.35,
+                cl["t1"] + 0.35,
+                color=color,
+                alpha=0.12,
+                zorder=1,
+            )
 
     handles = []
     for key in present:
@@ -1091,7 +1132,6 @@ def _plot_metric_curves(
         dtag = directions.get(key, "12")
         color = DIR_COLOR.get(dtag, COLOR_12)
         label = DIR_LABEL.get(dtag, key)
-        # optional individual traces
         if SHOW_INDIVIDUAL_TRACES:
             for s in range(mat.shape[1]):
                 y = mat[:, s]
@@ -1099,19 +1139,12 @@ def _plot_metric_curves(
                 if int(ok.sum()) < 2:
                     continue
                 ax.plot(
-                    times[ok],
-                    y[ok],
-                    color=color,
-                    alpha=0.18,
-                    lw=0.7,
-                    zorder=2,
+                    times[ok], y[ok], color=color, alpha=0.18, lw=0.7, zorder=2
                 )
-        # mean ± SEM as line + shaded band
         mean = np.nanmean(mat, axis=1)
         with np.errstate(invalid="ignore"):
             sem = stats.sem(mat, axis=1, nan_policy="omit")
         sem = np.asarray(sem, dtype=float)
-        # only draw within x-window
         in_x = (times >= t_min - 1e-9) & (times <= t_max + 1e-9)
         okm = np.isfinite(mean) & np.isfinite(sem) & in_x
         if okm.any():
@@ -1135,106 +1168,140 @@ def _plot_metric_curves(
                 label=label,
             )
 
-        st = stats_by_key[key]
-        # Shade significant temporal clusters (epoch-free)
-        for cl in st.get("cluster", {}).get("clusters", []):
-            if not cl.get("sig"):
-                continue
-            ax.axvspan(
-                cl["t0"] - 0.35,
-                cl["t1"] + 0.35,
-                color=color,
-                alpha=0.10,
-                zorder=1,
-            )
-            ax.text(
-                0.5 * (cl["t0"] + cl["t1"]),
-                0.12 if dtag in ("12", "ch0") else 0.20,
-                f"cluster {format_p(cl['p'])}",
-                ha="center",
-                va="bottom",
-                fontsize=7,
-                color=color,
-                zorder=5,
-            )
-
-        # Always plot post-hoc stars from p_adj (gate may blank them if enabled)
-        star_y = 1.42 if dtag in ("12", "ch0") else 1.32
-        for i, t in enumerate(times):
-            if t <= 0 or not in_x[i]:
-                continue
-            stars = p_to_stars(st["p_adj"][i])
-            if stars == "ns" or not np.isfinite(mean[i]):
-                continue
-            ax.text(
-                t,
-                star_y,
-                stars,
-                ha="center",
-                va="center",
-                fontsize=10,
-                fontweight="bold",
-                color=color,
-                zorder=5,
-                clip_on=False,
-            )
+        if SHOW_POINTWISE_STARS:
+            st = stats_by_key[key]
+            star_y = 1.42 if dtag in ("12", "ch0") else 1.32
+            for i, t in enumerate(times):
+                if t <= 0 or not in_x[i]:
+                    continue
+                stars = p_to_stars(st["p_adj"][i])
+                if stars == "ns" or not np.isfinite(mean[i]):
+                    continue
+                ax.text(
+                    t,
+                    star_y,
+                    stars,
+                    ha="center",
+                    va="center",
+                    fontsize=9,
+                    fontweight="bold",
+                    color=color,
+                    zorder=5,
+                    clip_on=False,
+                )
 
         handles.append(
-            Line2D([0], [0], color=color, marker="o", lw=1.8, markersize=4.5, label=label)
+            Line2D(
+                [0], [0], color=color, marker="o", lw=1.8, markersize=4.5, label=label
+            )
         )
 
-        # short note: omnibus + AUC
-        om = st["omnibus"]
-        auc = st.get("auc", {})
-        auc_s = auc.get("signed", {})
-        y_note = 1.48 if dtag in ("12", "ch0") else 1.40
-        bits = []
-        if np.isfinite(om.get("omnibus_p", float("nan"))):
-            bits.append(
-                f"omnibus {format_p(om['omnibus_p'])}"
-                + (" *" if om.get("omnibus_sig") else " ns")
-            )
-        if auc_s.get("n", 0) >= 3 and np.isfinite(auc_s.get("p", float("nan"))):
-            bits.append(f"AUC {format_p(auc_s['p'])} {auc_s.get('stars', '')}")
-        if bits:
-            ax.text(
-                t_min,
-                y_note,
-                f"{label}: " + "; ".join(bits),
-                ha="left",
-                va="top",
-                fontsize=7,
-                color=color,
-                zorder=6,
-            )
-
-    # Fixed preliminary y-range
     ax.set_ylim(0.0, 1.5)
     ax.set_xlim(t_min - 0.3, t_max + 0.3)
     tick_t = times[(times >= t_min - 1e-9) & (times <= t_max + 1e-9)]
-    ax.set_xticks(tick_t)
-    ax.set_xticklabels([f"{t:g}" for t in tick_t], fontsize=8)
+    # sparse tick labels if many times
+    if len(tick_t) > 12:
+        step = int(np.ceil(len(tick_t) / 10))
+        show = tick_t[::step]
+        if tick_t[-1] not in show:
+            show = np.append(show, tick_t[-1])
+        ax.set_xticks(show)
+        ax.set_xticklabels([f"{t:g}" for t in show], fontsize=8)
+    else:
+        ax.set_xticks(tick_t)
+        ax.set_xticklabels([f"{t:g}" for t in tick_t], fontsize=8)
     ax.set_xlabel("Time [min]")
     ax.set_ylabel(_family_ylabel(present[0], ylabels, present))
     ax.legend(handles=handles, frameon=False, fontsize=8, loc="upper right")
     style_pub_ax(ax)
 
     if show_n:
+        # n just above bottom spine, outside data clash with cluster labels
         for t, n in zip(times, n_at_t):
-            if t < t_min - 1e-9 or t > t_max + 1e-9:
-                continue
-            if int(n) <= 0:
+            if t < t_min - 1e-9 or t > t_max + 1e-9 or int(n) <= 0:
                 continue
             ax.text(
                 t,
-                0.04,
+                -0.02,
                 str(int(n)),
                 ha="center",
-                va="bottom",
+                va="top",
                 fontsize=7,
-                color="0.35",
-                zorder=4,
+                color="0.4",
+                transform=ax.get_xaxis_transform(),
+                clip_on=False,
             )
+
+    return {"t_min": t_min, "t_max": t_max, "present": present}
+
+
+def _plot_auc_strip(ax, keys: list[str], data: dict, stats_by_key: dict[str, dict]):
+    """Dedicated AUC panel under the time-course (visible mean±SEM + p)."""
+    directions = data["directions"]
+    present = [k for k in keys if k in stats_by_key]
+    if not present:
+        ax.set_visible(False)
+        return
+
+    xs, means, sems, colors, labels, stars, ps = [], [], [], [], [], [], []
+    for i, key in enumerate(present):
+        st = stats_by_key[key]
+        block = st.get("auc", {}).get("signed", {})
+        if block.get("n", 0) < 2 or not np.isfinite(block.get("mean", float("nan"))):
+            continue
+        dtag = directions.get(key, "12")
+        xs.append(i)
+        means.append(float(block["mean"]))
+        sems.append(float(block.get("sem", 0.0) or 0.0))
+        colors.append(DIR_COLOR.get(dtag, COLOR_12))
+        labels.append(DIR_LABEL.get(dtag, key))
+        stars.append(block.get("stars", "ns"))
+        ps.append(block.get("p"))
+
+    ax.axhline(0.0, color="0.5", lw=0.8, ls=":")
+    if not xs:
+        ax.text(0.5, 0.5, "AUC n/a", ha="center", va="center", transform=ax.transAxes)
+        ax.set_yticks([])
+        ax.set_xticks([])
+        return
+
+    ax.bar(
+        xs,
+        means,
+        yerr=sems,
+        color=colors,
+        alpha=0.75,
+        width=0.55,
+        edgecolor="0.2",
+        linewidth=0.5,
+        capsize=3,
+        error_kw={"lw": 1.0},
+    )
+    y_span = max(abs(float(np.nanmax(np.add(means, sems)))),
+                 abs(float(np.nanmin(np.subtract(means, sems)))),
+                 0.05)
+    for x, m, s, star, p in zip(xs, means, sems, stars, ps):
+        y_txt = m + (s if m >= 0 else -s)
+        off = 0.08 * y_span if m >= 0 else -0.08 * y_span
+        ax.text(
+            x,
+            y_txt + off,
+            f"{format_p(p)} {star if star != 'ns' else ''}".strip(),
+            ha="center",
+            va="bottom" if m >= 0 else "top",
+            fontsize=8,
+            color="0.15",
+        )
+    ax.set_xticks(xs)
+    ax.set_xticklabels(labels, fontsize=8)
+    ax.set_ylabel("AUC\n(norm·min)", fontsize=8)
+    ax.set_title(
+        r"Signed AUC of $(y-\mathrm{baseline})$ for $t>0$ (Wilcoxon vs 0)",
+        fontsize=8,
+        color="0.25",
+        loc="left",
+    )
+    style_pub_ax(ax)
 
 
 def _stats_lines_for_keys(
@@ -1247,7 +1314,9 @@ def _stats_lines_for_keys(
     lines: list[str] = [
         "Plasticity stats companion (exploratory bundle)",
         "1) Omnibus over time (LMM / cluster-OLS / KW).",
-        "2) Post-hoc each t>0 vs pooled baseline (Welch/MW); raw/FDR/Holm.",
+        "2) Post-hoc each t>0 vs pooled baseline — ONE test per curve "
+        "(auto: Shapiro on baseline → Welch or Mann–Whitney for all times); "
+        "raw/FDR/Holm in table (not drawn as raw stars on main plot).",
         "3) Temporal CLUSTER: consecutive raw-p<0.05 on (y−baseline); "
         "one cluster-p via sign-flip perm — finds sustained OR transient chunks.",
         "4) AUC: per-pair trapezoid of (y−baseline) for all t>0; Wilcoxon vs 0 "
@@ -1472,21 +1541,22 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
                 )
 
             n_panels = len(panels)
-            fig_w = 5.2 * n_panels + 0.8
-            fig, axes = plt.subplots(
-                1, n_panels, figsize=(fig_w, 4.6), constrained_layout=True
-            )
-            if n_panels == 1:
-                axes = [axes]
-            for ax, group in zip(axes, panels):
+            fig_w = 5.4 * n_panels + 0.6
+            fig = plt.figure(figsize=(fig_w, 6.2), constrained_layout=True)
+            gs = fig.add_gridspec(2, n_panels, height_ratios=[3.4, 1.15], hspace=0.18)
+            for col, group in enumerate(panels):
+                ax = fig.add_subplot(gs[0, col])
+                ax_auc = fig.add_subplot(gs[1, col])
                 _plot_metric_curves(
                     ax, times, group, data, stats_by_key, show_n=True
                 )
+                _plot_auc_strip(ax_auc, group, data, stats_by_key)
             fig.suptitle(
                 title
                 + "\n"
                 r"grey = baseline ($t\leq 0$); dashed $t=0$; dotted $y=1$; "
-                r"band = SEM; stars = post-hoc; shade = sig. cluster; digits = $n$",
+                r"band = SEM; shade = sig. cluster; $n$ below axis; "
+                r"bottom = AUC",
                 fontsize=11,
                 color="0.15",
             )
@@ -1535,22 +1605,44 @@ def parse_args():
         default=None,
         help=f"Sign-flip permutations for temporal clusters (default {CLUSTER_N_PERM})",
     )
+    p.add_argument(
+        "--posthoc",
+        choices=("auto", "welch", "mw"),
+        default=None,
+        help="Post-hoc test for ALL times of a curve (default auto)",
+    )
+    p.add_argument(
+        "--stars",
+        action="store_true",
+        help="Draw pointwise post-hoc stars on the main time-course (off by default)",
+    )
     return p.parse_args()
 
 
 def main():
-    global P_ADJUST_METHOD, SHOW_INDIVIDUAL_TRACES, USE_OMNIBUS_GATE, CLUSTER_N_PERM
+    global (
+        P_ADJUST_METHOD,
+        SHOW_INDIVIDUAL_TRACES,
+        SHOW_POINTWISE_STARS,
+        USE_OMNIBUS_GATE,
+        CLUSTER_N_PERM,
+        POSTHOC_TEST,
+    )
     args = parse_args()
     if args.p_adjust is not None:
         P_ADJUST_METHOD = args.p_adjust
     if args.individuals:
         SHOW_INDIVIDUAL_TRACES = True
+    if args.stars:
+        SHOW_POINTWISE_STARS = True
     if args.omnibus:
         USE_OMNIBUS_GATE = True
     if args.no_omnibus:
         USE_OMNIBUS_GATE = False
     if args.n_perm is not None:
         CLUSTER_N_PERM = max(99, int(args.n_perm))
+    if args.posthoc is not None:
+        POSTHOC_TEST = args.posthoc
     folder = ask_data_folder(args.folder)
     excel_path = find_excel(folder)
     out_dir = folder / FIGURES_DIR_NAME
