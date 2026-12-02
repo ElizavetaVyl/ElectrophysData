@@ -1,29 +1,36 @@
 """
-Plasticity time-course plots from the Alternating sheet(s).
+Plasticity time-course plots from category Excel sheets.
 
 New script (keeps plot_general_properties.py light). Reuses visual helpers
 from plot_style.py.
 
 Excel (same as general plots):
   General_Properties_FOR_PLOTTING_ONLY.xlsx
-Sheet (first version):
-  Alternating (young)
+
+Categories / sheets (see PLASTICITY_CATEGORIES):
+  Alternating (young/old), Double Pulse Shifted (young), Tonic 6 Hz (young),
+  Unilateral Tonic (all / all s / fail, young), Burst (young), MAS7 (young/old),
+  DHPG (young/old), Meflo 25/50, Total Block.
+  Per-sheet layout:
     row 0 — merged pair-ID labels spanning each sample block
     row 1 — repeating metric headers
     col A  — time [min]
     further columns — one metric block per pair (already normalised)
 
 Output:
-  <data_folder>/plasticity figures/
+  <data_folder>/plasticity figures/<sheet-slug>/
 
 Baseline: t ≤ 0. Omnibus / post-hoc / cluster / AUC always computed.
-Main figure: clean mean±SEM + cluster shade + n; AUC strip below
-(no raw-p stars by default). Post-hoc uses ONE test per curve
-(--posthoc auto|welch|mw). Companion *_stats.png keeps full tables.
+Main figure: mean±SEM + FDR stars + cluster shade + n; AUC strip below.
+Post-hoc uses ONE test per curve (--posthoc auto|welch|mw).
+Companion *_stats.png keeps full tables.
+`windows` per category reserved for epoch marks (coming next).
 
 CLI:
   python plot_plasticity.py --folder PATH
-  python plot_plasticity.py --folder PATH --sheet "Alternating (young)"
+  python plot_plasticity.py --folder PATH --sheets all
+  python plot_plasticity.py --folder PATH --sheet alt_young,dhpg_old
+  python plot_plasticity.py --folder PATH --list-sheets
   python plot_plasticity.py --folder PATH --omnibus
 """
 
@@ -52,13 +59,120 @@ EXCEL_NAME_ALIASES = (
     "General Properties FOR PLOTTING ONLY.xlsx",
 )
 FIGURES_DIR_NAME = "plasticity figures"
-DEFAULT_SHEET = "Alternating (young)"
-SHEET_ALIASES = (
-    "Alternating (young)",
-    "Alternating(young)",
-    "alternating (young)",
-    "Alternating young",
-)
+
+# Canonical plasticity categories / Excel sheet names (aliases for fuzzy match).
+# `windows` reserved for epoch marks you will send next (baseline / stim / post…).
+PLASTICITY_CATEGORIES: list[dict] = [
+    {
+        "id": "alt_young",
+        "label": "Alternating (young)",
+        "sheets": ("Alternating (young)", "Alternating(young)", "alternating (young)"),
+        "windows": None,
+    },
+    {
+        "id": "alt_old",
+        "label": "Alternating (old)",
+        "sheets": ("Alternating (old)", "Alternating(old)", "alternating (old)"),
+        "windows": None,
+    },
+    {
+        "id": "dps_young",
+        "label": "Double Pulse Shifted (young)",
+        "sheets": (
+            "Double Pulse Shifted (young)",
+            "Double Pulse Shifted(young)",
+            "double pulse shifted (young)",
+        ),
+        "windows": None,
+    },
+    {
+        "id": "tonic6_young",
+        "label": "Tonic 6 Hz (young)",
+        "sheets": ("Tonic 6 Hz (young)", "Tonic 6Hz (young)", "tonic 6 hz (young)"),
+        "windows": None,
+    },
+    {
+        "id": "uni_tonic_all_young",
+        "label": "Unilateral Tonic (all, young)",
+        "sheets": (
+            "Unilateral Tonic (all, young)",
+            "Unilateral Tonic (all young)",
+            "unilateral tonic (all, young)",
+        ),
+        "windows": None,
+    },
+    {
+        "id": "uni_tonic_alls_young",
+        "label": "Unilateral Tonic (all s, young)",
+        "sheets": (
+            "Unilateral Tonic (all s, young)",
+            "Unilateral Tonic (all s young)",
+            "unilateral tonic (all s, young)",
+        ),
+        "windows": None,
+    },
+    {
+        "id": "uni_tonic_fail_young",
+        "label": "Unilateral Tonic (fail, young)",
+        "sheets": (
+            "Unilateral Tonic (fail, young)",
+            "Unilateral Tonic (fail young)",
+            "unilateral tonic (fail, young)",
+        ),
+        "windows": None,
+    },
+    {
+        "id": "burst_young",
+        "label": "Burst (young)",
+        "sheets": ("Burst (young)", "Burst(young)", "burst (young)"),
+        "windows": None,
+    },
+    {
+        "id": "mas7_young",
+        "label": "MAS7 (young)",
+        "sheets": ("MAS7 (young)", "MAS7(young)", "mas7 (young)"),
+        "windows": None,
+    },
+    {
+        "id": "mas7_old",
+        "label": "MAS7 (old)",
+        "sheets": ("MAS7(old)", "MAS7 (old)", "mas7(old)", "mas7 (old)"),
+        "windows": None,
+    },
+    {
+        "id": "dhpg_young",
+        "label": "DHPG (young)",
+        "sheets": ("DHPG (young)", "DHPG(young)", "dhpg (young)"),
+        "windows": None,
+    },
+    {
+        "id": "dhpg_old",
+        "label": "DHPG (old)",
+        "sheets": ("DHPG (old)", "DHPG(old)", "dhpg (old)"),
+        "windows": None,
+    },
+    {
+        "id": "meflo25",
+        "label": "Meflo 25",
+        "sheets": ("Meflo 25", "Meflo25", "meflo 25"),
+        "windows": None,
+    },
+    {
+        "id": "meflo50",
+        "label": "Meflo 50",
+        "sheets": ("Meflo 50", "Meflo50", "meflo 50"),
+        "windows": None,
+    },
+    {
+        "id": "total_block",
+        "label": "Total Block",
+        "sheets": ("Total Block", "TotalBlock", "total block"),
+        "windows": None,
+    },
+]
+DEFAULT_SHEET = PLASTICITY_CATEGORIES[0]["label"]
+# Backward-compatible alias list (first category)
+SHEET_ALIASES = PLASTICITY_CATEGORIES[0]["sheets"]
 
 # Preferred baseline axis starts (minutes); use the earliest with n ≥ 3.
 BASELINE_START_CANDIDATES = (-12.0, -9.0)
@@ -228,33 +342,40 @@ DIR_LABEL = {
 
 # Figure layouts: list of (outfile, title, list of panel groups)
 # Each panel group = list of metric keys drawn together on one axes
+# (outfile, title_template with {sheet}, panel groups)
 FIGURE_LAYOUTS: list[tuple[str, str, list[list[str]]]] = [
     (
         "01_CC_Gj_vs_time.png",
-        r"Coupling vs time (Alternating)",
+        r"Coupling vs time ({sheet})",
         [["CC12", "CC21"], ["Gj12", "Gj21"]],
     ),
     (
         "02_Rin_Em_vs_time.png",
-        r"$R_{in}$ / $E_m$ vs time (Alternating)",
+        r"$R_{in}$ / $E_m$ vs time ({sheet})",
         [["Rin0", "Rin2"], ["Vm0", "Vm2"]],
     ),
     (
         "03_spike_spikelet_amp_vs_time.png",
-        r"Spike / spikelet amplitude vs time (Alternating)",
+        r"Spike / spikelet amplitude vs time ({sheet})",
         [["Spike12", "Spike21"], ["Spikelet12", "Spikelet21"]],
     ),
     (
         "04_amp_ratio_vs_time.png",
-        r"$CC_a$ (amp. ratio) vs time (Alternating)",
+        r"$CC_a$ (amp. ratio) vs time ({sheet})",
         [["Ratio12", "Ratio21"]],
     ),
     (
         "05_delays_vs_time.png",
-        r"Onset / peak delay vs time (Alternating)",
+        r"Onset / peak delay vs time ({sheet})",
         [["Onset12", "Onset21"], ["Peak12", "Peak21"]],
     ),
 ]
+
+
+def _slugify_sheet(name: str) -> str:
+    s = re.sub(r"[^\w\-]+", "_", str(name).strip(), flags=re.UNICODE)
+    s = re.sub(r"_+", "_", s).strip("_")
+    return s or "sheet"
 
 
 # ---------------------------------------------------------------------------
@@ -286,16 +407,228 @@ def _excel_sheet_names(path: Path) -> list[str]:
 def resolve_sheet_name(path: Path, preferred: tuple[str, ...] | list[str]) -> str | None:
     names = _excel_sheet_names(path)
     lower = {n.lower().strip(): n for n in names}
+    # also match ignoring spaces around parentheses / commas
+    compact = {
+        re.sub(r"\s+", "", n.lower().strip()): n for n in names
+    }
     for pref in preferred:
         key = pref.lower().strip()
         if key in lower:
             return lower[key]
-    # fuzzy: contains "alternating" and "young"
-    for n in names:
-        nl = n.lower()
-        if "alternating" in nl and "young" in nl:
-            return n
+        ck = re.sub(r"\s+", "", key)
+        if ck in compact:
+            return compact[ck]
     return None
+
+
+def category_by_id(cid: str) -> dict | None:
+    for c in PLASTICITY_CATEGORIES:
+        if c["id"] == cid:
+            return c
+    return None
+
+
+def list_available_categories(excel_path: Path) -> list[dict]:
+    """Categories whose sheet is present in the workbook (resolved name attached)."""
+    available = []
+    present_names = _excel_sheet_names(excel_path)
+    for cat in PLASTICITY_CATEGORIES:
+        resolved = resolve_sheet_name(excel_path, cat["sheets"])
+        row = dict(cat)
+        row["resolved_sheet"] = resolved
+        row["available"] = resolved is not None
+        # also flag if a close name exists among workbook sheets for debugging
+        if resolved is None:
+            label_l = cat["label"].lower()
+            row["near"] = [
+                n for n in present_names if n.lower().split("(")[0].strip() in label_l
+                or label_l.split("(")[0].strip() in n.lower()
+            ][:3]
+        available.append(row)
+    return available
+
+
+def _ask_sheets_tk(catalog: list[dict], out_dir: Path) -> list[str] | None:
+    """Checkbox window; returns selected category ids, [] if none, None if cancelled."""
+    import tkinter as tk
+    from tkinter import ttk
+
+    root = tk.Tk()
+    root.title("Select plasticity categories / sheets")
+    root.geometry("760x600")
+    root.minsize(540, 420)
+
+    frm = ttk.Frame(root, padding=10)
+    frm.pack(fill=tk.BOTH, expand=True)
+    ttk.Label(
+        frm,
+        text=(
+            "Choose plasticity sheets to plot.\n"
+            "Missing sheets are listed but disabled.\n"
+            f"Output: {out_dir}/<sheet-name>/\n"
+            "Time windows per category will be added next."
+        ),
+        justify=tk.LEFT,
+    ).pack(anchor=tk.W, pady=(0, 8))
+
+    canvas = tk.Canvas(frm, highlightthickness=0)
+    scroll = ttk.Scrollbar(frm, orient=tk.VERTICAL, command=canvas.yview)
+    inner = ttk.Frame(canvas)
+    inner.bind(
+        "<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all"))
+    )
+    canvas.create_window((0, 0), window=inner, anchor=tk.NW)
+    canvas.configure(yscrollcommand=scroll.set)
+    canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+    scroll.pack(side=tk.RIGHT, fill=tk.Y)
+
+    vars_by_id: dict[str, tk.BooleanVar] = {}
+    for cat in catalog:
+        avail = bool(cat.get("available"))
+        mark = ""
+        if avail:
+            mark = f"  → sheet {cat['resolved_sheet']!r}"
+        else:
+            near = cat.get("near") or []
+            mark = "  [MISSING in workbook]"
+            if near:
+                mark += f" (near: {', '.join(near)})"
+        var = tk.BooleanVar(value=False)
+        vars_by_id[cat["id"]] = var
+        cb = ttk.Checkbutton(
+            inner,
+            text=f"{cat['label']}{mark}",
+            variable=var,
+            state=(tk.NORMAL if avail else tk.DISABLED),
+        )
+        cb.pack(anchor=tk.W, pady=2)
+
+    result: dict[str, list[str] | None] = {"ids": None}
+
+    def _select_all(val: bool):
+        for cat in catalog:
+            if cat.get("available"):
+                vars_by_id[cat["id"]].set(val)
+
+    def _ok():
+        result["ids"] = [cid for cid, v in vars_by_id.items() if v.get()]
+        root.destroy()
+
+    def _cancel():
+        result["ids"] = None
+        root.destroy()
+
+    btns = ttk.Frame(root, padding=10)
+    btns.pack(fill=tk.X)
+    ttk.Button(btns, text="Select all available", command=lambda: _select_all(True)).pack(
+        side=tk.LEFT, padx=4
+    )
+    ttk.Button(btns, text="Clear", command=lambda: _select_all(False)).pack(
+        side=tk.LEFT, padx=4
+    )
+    ttk.Button(btns, text="Cancel", command=_cancel).pack(side=tk.RIGHT, padx=4)
+    ttk.Button(btns, text="OK", command=_ok).pack(side=tk.RIGHT, padx=4)
+    root.protocol("WM_DELETE_WINDOW", _cancel)
+    root.mainloop()
+    return result["ids"]
+
+
+def _ask_sheets_console(catalog: list[dict], out_dir: Path) -> list[str] | None:
+    print("\nSelect plasticity categories / sheets to plot.")
+    print(f"Output folder: {out_dir}/<sheet-name>/")
+    print("  all   — all available sheets")
+    print("  none / empty — cancel")
+    print("  e.g. 1,3,5 or alt_young,dhpg_old\n")
+    for i, cat in enumerate(catalog, start=1):
+        if cat.get("available"):
+            mark = f" → {cat['resolved_sheet']!r}"
+        else:
+            mark = " [MISSING]"
+        print(f"  {i:2d}. {cat['id']:22s}  {cat['label']}{mark}")
+    raw = input("\nIDs or numbers > ").strip()
+    if not raw:
+        return None
+    if raw.lower() in {"all", "*"}:
+        return [c["id"] for c in catalog if c.get("available")]
+    if raw.lower() in {"none", "cancel", "q"}:
+        return None
+    tokens = [
+        t.strip()
+        for t in raw.replace(";", ",").replace(" ", ",").split(",")
+        if t.strip()
+    ]
+    id_set = {c["id"] for c in catalog}
+    id_by_num = {str(i): c["id"] for i, c in enumerate(catalog, start=1)}
+    selected: list[str] = []
+    for t in tokens:
+        if t in id_set:
+            selected.append(t)
+        elif t in id_by_num:
+            selected.append(id_by_num[t])
+        else:
+            print(f"  Unknown: {t}")
+    order = [c["id"] for c in catalog]
+    # only available
+    avail = {c["id"] for c in catalog if c.get("available")}
+    return [cid for cid in order if cid in set(selected) and cid in avail]
+
+
+def ask_which_sheets(
+    catalog: list[dict], out_dir: Path, cli_sheets: str | None = None
+) -> list[str] | None:
+    """
+    Return selected category ids.
+    cli_sheets: 'all', comma-separated ids/labels/numbers, or None → GUI/console.
+    """
+    if cli_sheets is not None:
+        raw = cli_sheets.strip()
+        if raw.lower() in {"all", "*"}:
+            return [c["id"] for c in catalog if c.get("available")]
+        tokens = [
+            t.strip()
+            for t in raw.replace(";", ",").split(",")
+            if t.strip()
+        ]
+        id_set = {c["id"] for c in catalog}
+        label_to_id = {c["label"].lower(): c["id"] for c in catalog}
+        id_by_num = {str(i): c["id"] for i, c in enumerate(catalog, start=1)}
+        selected: list[str] = []
+        for t in tokens:
+            tl = t.lower()
+            if t in id_set:
+                selected.append(t)
+            elif tl in label_to_id:
+                selected.append(label_to_id[tl])
+            elif t in id_by_num:
+                selected.append(id_by_num[t])
+            else:
+                # try resolve as raw sheet name against categories
+                hit = None
+                for c in catalog:
+                    if any(t.lower() == s.lower() for s in c["sheets"]):
+                        hit = c["id"]
+                        break
+                if hit:
+                    selected.append(hit)
+                else:
+                    print(f"Unknown sheet/category: {t}")
+                    sys.exit(1)
+        avail = {c["id"] for c in catalog if c.get("available")}
+        order = [c["id"] for c in catalog]
+        chosen = [cid for cid in order if cid in set(selected)]
+        missing = [cid for cid in chosen if cid not in avail]
+        if missing:
+            print(
+                "Selected but missing in workbook: "
+                + ", ".join(category_by_id(m)["label"] for m in missing)  # type: ignore[index]
+            )
+        return [cid for cid in chosen if cid in avail]
+
+    try:
+        return _ask_sheets_tk(catalog, out_dir)
+    except Exception as exc:
+        print(f"Sheet selection window unavailable ({exc}); using console prompt.")
+        return _ask_sheets_console(catalog, out_dir)
 
 
 def ask_data_folder(cli_folder: str | None = None) -> Path:
@@ -460,7 +793,13 @@ def compare_to_baseline(
 # ---------------------------------------------------------------------------
 # Load Alternating sheet
 # ---------------------------------------------------------------------------
-def load_alternating_sheet(excel_path: Path, sheet_name: str | None = None) -> dict | None:
+def load_alternating_sheet(
+    excel_path: Path,
+    sheet_name: str | None = None,
+    *,
+    preferred_names: tuple[str, ...] | list[str] | None = None,
+    category_id: str | None = None,
+) -> dict | None:
     """
     Returns:
       times: (n_t,)
@@ -469,8 +808,15 @@ def load_alternating_sheet(excel_path: Path, sheet_name: str | None = None) -> d
       directions: {key: "12"|"21"|"ch0"|"ch2"}
       pair_ids: list[str] length n_pairs
       sheet: str
+      category_id: str | None
+      category_label: str
     """
-    preferred = SHEET_ALIASES if sheet_name is None else (sheet_name,)
+    if preferred_names is not None:
+        preferred = tuple(preferred_names)
+    elif sheet_name is not None:
+        preferred = (sheet_name,)
+    else:
+        preferred = SHEET_ALIASES
     sheet = resolve_sheet_name(excel_path, preferred)
     if sheet is None:
         print(
@@ -584,6 +930,7 @@ def load_alternating_sheet(excel_path: Path, sheet_name: str | None = None) -> d
         f"Plasticity: n_time={len(times)}, n_pairs={n_pairs}, "
         f"metrics={', '.join(metrics.keys())}"
     )
+    cat = category_by_id(category_id) if category_id else None
     return {
         "times": times,
         "metrics": metrics,
@@ -592,6 +939,9 @@ def load_alternating_sheet(excel_path: Path, sheet_name: str | None = None) -> d
         "pair_ids": pair_ids,
         "sheet": sheet,
         "n_pairs": n_pairs,
+        "category_id": category_id,
+        "category_label": (cat["label"] if cat else sheet),
+        "windows": (cat.get("windows") if cat else None),
     }
 
 
@@ -1760,7 +2110,10 @@ def _plot_stats_companion(
 def plot_plasticity_figures(data: dict, out_dir: Path):
     times = np.asarray(data["times"], dtype=float)
     sheet = data.get("sheet", DEFAULT_SHEET)
+    sheet_label = data.get("category_label", sheet)
     print(f"\nPlasticity figures (sheet {sheet!r}):")
+    if data.get("windows") is None:
+        print("  (category time windows not set yet — using full timeline)")
     print(
         "Stats: omnibus always computed (LMM / cluster-OLS / KW); "
         "post-hoc always computed (each t>0 vs pooled baseline); "
@@ -1780,7 +2133,8 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
             "axes.unicode_minus": False,
         }
     ):
-        for outfile, title, panels in FIGURE_LAYOUTS:
+        for outfile, title_tmpl, panels in FIGURE_LAYOUTS:
+            title = title_tmpl.format(sheet=sheet_label)
             keys_needed = [k for group in panels for k in group]
             present_keys = [k for k in keys_needed if k in data["metrics"]]
             if not present_keys:
@@ -1869,18 +2223,30 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
 # CLI / main
 # ---------------------------------------------------------------------------
 def parse_args():
-    p = argparse.ArgumentParser(description="Plasticity (Alternating) time-course plots")
+    p = argparse.ArgumentParser(
+        description="Plasticity time-course plots (multi-sheet categories)"
+    )
     p.add_argument("--folder", default=None, help="Folder with the Excel file")
     p.add_argument(
         "--sheet",
+        "--sheets",
+        dest="sheets",
         default=None,
-        help=f'Sheet name (default: "{DEFAULT_SHEET}")',
+        help=(
+            "Category id(s) / sheet label(s) / numbers, comma-separated, "
+            "or 'all'. If omitted: selection window."
+        ),
+    )
+    p.add_argument(
+        "--list-sheets",
+        action="store_true",
+        help="List configured categories and which are present in the Excel; exit",
     )
     p.add_argument(
         "--p-adjust",
         choices=("none", "fdr", "holm"),
         default=None,
-        help="Multiple-testing for stars (default: none = raw p)",
+        help="Multiple-testing for stars (default: fdr)",
     )
     p.add_argument(
         "--individuals",
@@ -1938,15 +2304,59 @@ def main():
         POSTHOC_TEST = args.posthoc
     folder = ask_data_folder(args.folder)
     excel_path = find_excel(folder)
-    out_dir = folder / FIGURES_DIR_NAME
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_root = folder / FIGURES_DIR_NAME
+    out_root.mkdir(parents=True, exist_ok=True)
     print(f"Reading: {excel_path}")
-    data = load_alternating_sheet(excel_path, sheet_name=args.sheet)
-    if data is None:
-        print("No plasticity data loaded — nothing to plot.")
-        sys.exit(1)
-    plot_plasticity_figures(data, out_dir)
-    print("\nDone. Figures are in:", out_dir)
+
+    catalog = list_available_categories(excel_path)
+    n_ok = sum(1 for c in catalog if c.get("available"))
+    print(f"Configured categories: {len(catalog)}; present in workbook: {n_ok}")
+    if args.list_sheets:
+        for c in catalog:
+            status = (
+                f"OK → {c['resolved_sheet']!r}"
+                if c.get("available")
+                else "MISSING"
+            )
+            print(f"  {c['id']:22s}  {c['label']:40s}  {status}")
+        wb = _excel_sheet_names(excel_path)
+        print("\nAll workbook sheets:")
+        for n in wb:
+            print(f"  - {n}")
+        return
+
+    selected = ask_which_sheets(catalog, out_root, cli_sheets=args.sheets)
+    if selected is None:
+        print("Cancelled — no figures generated.")
+        return
+    if not selected:
+        print("Nothing selected — no figures generated.")
+        return
+
+    print(f"\nGenerating {len(selected)} categor(y/ies): {', '.join(selected)}")
+    for cid in selected:
+        cat = category_by_id(cid)
+        if cat is None:
+            continue
+        resolved = resolve_sheet_name(excel_path, cat["sheets"])
+        if resolved is None:
+            print(f"\n=== {cat['label']} === SKIP (sheet missing)")
+            continue
+        print(f"\n=== {cat['label']} ===")
+        data = load_alternating_sheet(
+            excel_path,
+            preferred_names=cat["sheets"],
+            category_id=cid,
+        )
+        if data is None:
+            print(f"  Could not load {cat['label']!r}; skipping.")
+            continue
+        sheet_out = out_root / _slugify_sheet(data["sheet"])
+        sheet_out.mkdir(parents=True, exist_ok=True)
+        plot_plasticity_figures(data, sheet_out)
+        print(f"  Saved under: {sheet_out}")
+
+    print("\nDone. Figures are in:", out_root)
 
 
 if __name__ == "__main__":
