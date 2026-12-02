@@ -17,8 +17,8 @@ Output:
   <data_folder>/plasticity figures/
 
 Baseline: t ≤ 0. Each post-baseline time is tested vs the pooled baseline
-(all samples × all t≤0) with Shapiro→Welch/Mann–Whitney; Holm across
-post times per curve. Stars on the mean±SEM.
+(all samples × all t≤0) with Shapiro→Welch/Mann–Whitney; BH-FDR across
+post times per curve (stars). Holm logged for reference.
 
 CLI:
   python plot_plasticity.py --folder PATH
@@ -334,6 +334,9 @@ def p_to_stars(p: float | None) -> str:
 
 
 def _holm_adjust(pvals: list[float | None]) -> list[float | None]:
+    """Holm–Bonferroni: ranked p multiplied by (m−rank); monotone envelope.
+    Strictest (smallest) p is treated like Bonferroni: threshold ≈ 0.05/m.
+    """
     indexed = [(i, p) for i, p in enumerate(pvals) if p is not None and np.isfinite(p)]
     out: list[float | None] = [None] * len(pvals)
     if not indexed:
@@ -345,6 +348,28 @@ def _holm_adjust(pvals: list[float | None]) -> list[float | None]:
         adj = (m - rank) * float(p)
         adj_running = max(adj_running, adj)
         out[i] = float(min(1.0, adj_running))
+    return out
+
+
+def _bh_fdr_adjust(pvals: list[float | None]) -> list[float | None]:
+    """Benjamini–Hochberg FDR (less conservative than Holm when many times)."""
+    indexed = [(i, p) for i, p in enumerate(pvals) if p is not None and np.isfinite(p)]
+    out: list[float | None] = [None] * len(pvals)
+    if not indexed:
+        return out
+    indexed.sort(key=lambda t: t[1])
+    m = len(indexed)
+    # step-up from largest p
+    adj_running = 1.0
+    tmp = [None] * m
+    for rank_from_end, (pos, (i, p)) in enumerate(reversed(list(enumerate(indexed)))):
+        # rank 1 = smallest p → multiplier m/1; rank m → m/m
+        rank = pos + 1
+        adj = (m / float(rank)) * float(p)
+        adj_running = min(adj_running, adj)
+        tmp[pos] = float(min(1.0, adj_running))
+    for pos, (i, _p) in enumerate(indexed):
+        out[i] = tmp[pos]
     return out
 
 
@@ -556,13 +581,27 @@ def choose_axis_t_min(times: np.ndarray, n_at_t: np.ndarray) -> float:
     return float(np.nanmin(times))
 
 
+def choose_axis_t_max(times: np.ndarray, n_at_t: np.ndarray) -> float:
+    """Last time with n ≥ 2 (n not 0 and not 1); else last with n ≥ 1; else max(t)."""
+    times = np.asarray(times, dtype=float)
+    n_at_t = np.asarray(n_at_t, dtype=int)
+    ok = np.where(n_at_t >= 2)[0]
+    if len(ok):
+        return float(times[ok[-1]])
+    ok = np.where(n_at_t >= 1)[0]
+    if len(ok):
+        return float(times[ok[-1]])
+    return float(np.nanmax(times))
+
+
 # ---------------------------------------------------------------------------
 # Stats: post times vs pooled baseline
 # ---------------------------------------------------------------------------
 def post_vs_baseline_stats(mat: np.ndarray, times: np.ndarray) -> dict:
     """
     For each t > 0: compare values at t vs pooled baseline (all t ≤ 0).
-    Holm across post times. Returns lists aligned with times.
+    Stars use BH-FDR across tested post times (less harsh than Holm when many times).
+    Holm is still reported in the console for reference.
     """
     times = np.asarray(times, dtype=float)
     mat = np.asarray(mat, dtype=float)
@@ -586,18 +625,22 @@ def post_vs_baseline_stats(mat: np.ndarray, times: np.ndarray) -> dict:
         tests[i] = res["test"]
         raw_p[i] = res["p"] if np.isfinite(res["p"]) else None
 
-    # Holm only over post times that were tested
-    post_idx = [i for i, t in enumerate(times) if post_mask[i]]
+    # Adjust only over post times that were tested
+    post_idx = [i for i, t in enumerate(times) if post_mask[i] and raw_p[i] is not None]
     post_p = [raw_p[i] for i in post_idx]
-    adj_post = _holm_adjust(post_p)
+    adj_fdr = _bh_fdr_adjust(post_p)
+    adj_holm = _holm_adjust(post_p)
     p_adj: list[float | None] = [None] * len(times)
+    p_holm: list[float | None] = [None] * len(times)
     for k, i in enumerate(post_idx):
-        p_adj[i] = adj_post[k]
+        p_adj[i] = adj_fdr[k]
+        p_holm[i] = adj_holm[k]
 
     return {
         "baseline_n": int(len(baseline)),
         "raw_p": raw_p,
         "p_adj": p_adj,
+        "p_holm": p_holm,
         "tests": tests,
         "n_post": n_post,
     }
@@ -623,18 +666,17 @@ def _plot_metric_curves(
         ax.set_visible(False)
         return
 
-    # Combined n for axis start / n-line: max n across curves at each time
+    # Combined n for axis limits / n digits: max n across curves at each time
     n_stack = np.vstack([_n_at_times(metrics[k]) for k in present])
     n_at_t = np.max(n_stack, axis=0)
     t_min = choose_axis_t_min(times, n_at_t)
-    t_max = float(np.nanmax(times))
+    t_max = choose_axis_t_max(times, n_at_t)
 
     # Baseline shading + guides
     ax.axvspan(t_min, 0.0, color=BASELINE_SPAN, zorder=0)
     ax.axvline(0.0, color="0.35", lw=1.0, ls="--", zorder=1)
     ax.axhline(1.0, color="0.35", lw=1.0, ls=":", zorder=1)
 
-    y_all = []
     handles = []
     for key in present:
         mat = metrics[key]
@@ -660,7 +702,9 @@ def _plot_metric_curves(
         with np.errstate(invalid="ignore"):
             sem = stats.sem(mat, axis=1, nan_policy="omit")
         sem = np.asarray(sem, dtype=float)
-        okm = np.isfinite(mean)
+        # only draw within x-window
+        in_x = (times >= t_min - 1e-9) & (times <= t_max + 1e-9)
+        okm = np.isfinite(mean) & in_x
         ax.errorbar(
             times[okm],
             mean[okm],
@@ -675,61 +719,47 @@ def _plot_metric_curves(
             zorder=3,
             label=label,
         )
-        y_all.append(mean[okm])
-        if np.any(np.isfinite(sem[okm])):
-            y_all.append(mean[okm] - sem[okm])
-            y_all.append(mean[okm] + sem[okm])
 
         # stats vs pooled baseline
         st = post_vs_baseline_stats(mat, times)
         print(
             f"  [{key}] baseline n={st['baseline_n']}; "
-            f"post tests (Holm): "
+            f"post tests (FDR on plot / Holm in log): "
             + ", ".join(
                 f"t={times[i]:g} {st['tests'][i]} {format_p(st['raw_p'][i])}"
-                f"→adj {format_p(st['p_adj'][i])} {p_to_stars(st['p_adj'][i])}"
+                f"→FDR {format_p(st['p_adj'][i])} {p_to_stars(st['p_adj'][i])}"
+                f" / Holm {format_p(st['p_holm'][i])}"
                 for i in range(len(times))
                 if times[i] > 0 and st["raw_p"][i] is not None
             )
         )
-        # stars slightly above mean
-        if okm.any():
-            y_span_local = float(np.nanmax(mean[okm]) - np.nanmin(mean[okm]))
-            y_span_local = max(y_span_local, 0.05)
-        else:
-            y_span_local = 0.05
-        # offset stars per curve so 12/21 don't overlap
-        star_off = 0.06 * y_span_local if dtag in ("12", "ch0") else 0.14 * y_span_local
+        # stars near top of fixed [0, 1.5] so they stay visible
+        star_y = 1.42 if dtag in ("12", "ch0") else 1.32
         for i, t in enumerate(times):
-            if t <= 0:
+            if t <= 0 or not in_x[i]:
                 continue
             stars = p_to_stars(st["p_adj"][i])
             if stars == "ns" or not np.isfinite(mean[i]):
                 continue
             ax.text(
                 t,
-                mean[i] + star_off,
+                star_y,
                 stars,
                 ha="center",
-                va="bottom",
-                fontsize=8,
+                va="center",
+                fontsize=10,
+                fontweight="bold",
                 color=color,
-                zorder=4,
+                zorder=5,
+                clip_on=False,
             )
 
         handles.append(
             Line2D([0], [0], color=color, marker="o", lw=1.5, markersize=5, label=label)
         )
 
-    # y limits
-    if y_all:
-        yy = np.concatenate([np.asarray(a, dtype=float).ravel() for a in y_all])
-        yy = yy[np.isfinite(yy)]
-        if len(yy):
-            lo, hi = float(np.min(yy)), float(np.max(yy))
-            span = max(hi - lo, 0.05)
-            ax.set_ylim(lo - 0.15 * span, hi + 0.35 * span)
-
+    # Fixed preliminary y-range
+    ax.set_ylim(0.0, 1.5)
     ax.set_xlim(t_min - 0.3, t_max + 0.3)
     # ticks only at observed times within view
     tick_t = times[(times >= t_min - 1e-9) & (times <= t_max + 1e-9)]
@@ -761,18 +791,26 @@ def _plot_metric_curves(
     else:
         ax.set_ylabel(family.get(present[0], "normalised value"))
 
-    ax.legend(handles=handles, frameon=False, fontsize=8, loc="best")
+    ax.legend(handles=handles, frameon=False, fontsize=8, loc="upper right")
     style_pub_ax(ax)
 
+    # n as digits along the bottom (no grey dashed twin-axis line)
     if show_n:
-        axn = ax.twinx()
-        axn.plot(times, n_at_t, color=COLOR_N, lw=1.0, ls="--", marker=".", markersize=4)
-        axn.set_ylabel(r"$n$", color=COLOR_N, fontsize=9)
-        axn.tick_params(axis="y", labelsize=8, colors=COLOR_N)
-        axn.spines["top"].set_visible(False)
-        axn.spines["right"].set_color(COLOR_N)
-        ymax = max(int(np.max(n_at_t)), 1)
-        axn.set_ylim(0, ymax * 1.35)
+        for t, n in zip(times, n_at_t):
+            if t < t_min - 1e-9 or t > t_max + 1e-9:
+                continue
+            if int(n) <= 0:
+                continue
+            ax.text(
+                t,
+                0.04,
+                str(int(n)),
+                ha="center",
+                va="bottom",
+                fontsize=7,
+                color="0.35",
+                zorder=4,
+            )
 
 
 def plot_plasticity_figures(data: dict, out_dir: Path):
@@ -781,11 +819,8 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
     print(f"\nPlasticity figures (sheet {sheet!r}):")
     print(
         "Stats: each t>0 vs pooled baseline (all samples × t≤0); "
-        "Shapiro→Welch or Mann–Whitney; Holm across post times per curve."
-    )
-    print(
-        "Alternatives (not plotted): paired Wilcoxon of (post − sample baseline mean); "
-        "one-sample test vs 1.0."
+        "Shapiro→Welch or Mann–Whitney; stars = BH-FDR across post times "
+        "(Holm also logged — with m times the strictest threshold ≈ 0.05/m)."
     )
 
     with plt.rc_context(
@@ -814,7 +849,7 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
                 title
                 + "\n"
                 r"grey = baseline ($t\leq 0$); dashed $t=0$; dotted $y=1$; "
-                r"thin = pairs; stars = vs baseline (Holm); dashed grey = $n$",
+                r"thin = pairs; stars = vs baseline (BH-FDR); digits = $n$",
                 fontsize=11,
                 color="0.15",
             )
