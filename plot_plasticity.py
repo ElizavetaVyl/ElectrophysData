@@ -967,7 +967,13 @@ def auc_post_stats(mat: np.ndarray, times: np.ndarray) -> dict:
     n_samp = mat.shape[1]
     auc_signed = np.full(n_samp, np.nan, dtype=float)
     auc_neg = np.full(n_samp, np.nan, dtype=float)
-    trapz = getattr(np, "trapezoid", np.trapz)
+
+    def _trapz(y, x):
+        if hasattr(np, "trapezoid"):
+            return float(np.trapezoid(y, x))
+        # NumPy 1.x
+        return float(np.trapz(y, x))  # type: ignore[attr-defined]
+
     for s in range(n_samp):
         y = mat[post, s]
         ok = np.isfinite(y) & np.isfinite(t_post)
@@ -975,9 +981,9 @@ def auc_post_stats(mat: np.ndarray, times: np.ndarray) -> dict:
             continue
         dev = y[ok] - float(bmean[s])
         tt = t_post[ok]
-        auc_signed[s] = float(trapz(dev, tt))
+        auc_signed[s] = _trapz(dev, tt)
         neg = np.minimum(dev, 0.0)
-        auc_neg[s] = float(trapz(neg, tt))
+        auc_neg[s] = _trapz(neg, tt)
 
     def _test_auc(vals: np.ndarray) -> dict:
         x = vals[np.isfinite(vals)]
