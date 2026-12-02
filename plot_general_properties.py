@@ -1259,8 +1259,8 @@ def _baseline_time_stats(mat: np.ndarray, times: np.ndarray) -> dict:
 
 def plot_dcciv_baseline_vs_time(data: dict | None, out_dir: Path):
     """
-    Mean ± SEM across sample blocks vs Time for normalised dCCIV baseline metrics.
-    Light individual traces; n annotated per time.
+    Mean ± SEM (shaded band) across sample blocks vs Time for normalised
+    dCCIV baseline metrics. No individual traces.
     Companion: pairwise Wilcoxon (Holm) + omnibus time test (LMM or cluster-OLS).
     """
     if data is None:
@@ -1278,6 +1278,7 @@ def plot_dcciv_baseline_vs_time(data: dict | None, out_dir: Path):
     n_cols = 4 if n_panels > 4 else max(n_panels, 1)
     n_rows = int(np.ceil(n_panels / n_cols))
     stats_by_key: dict[str, dict] = {}
+    color = "#6A1B9A"
 
     with plt.rc_context(
         {
@@ -1296,65 +1297,60 @@ def plot_dcciv_baseline_vs_time(data: dict | None, out_dir: Path):
         axes_flat = np.atleast_1d(axes).ravel()
         for ax, key in zip(axes_flat, keys):
             mat = metrics[key]
-            mean = np.nanmean(mat, axis=1)
-            n_at_t = np.sum(np.isfinite(mat), axis=1).astype(int)
-            sem = np.array(
-                [
-                    float(stats.sem(mat[t, np.isfinite(mat[t, :])]))
-                    if n_at_t[t] > 1
-                    else 0.0
-                    for t in range(mat.shape[0])
-                ],
-                dtype=float,
-            )
+            n_t = mat.shape[0]
+            mean = np.full(n_t, np.nan, dtype=float)
+            sem = np.full(n_t, np.nan, dtype=float)
+            n_at_t = np.zeros(n_t, dtype=int)
+            for t in range(n_t):
+                vals = mat[t, :]
+                vals = vals[np.isfinite(vals)]
+                n_at_t[t] = int(vals.size)
+                if vals.size < 1:
+                    continue
+                mean[t] = float(np.mean(vals))
+                sem[t] = float(stats.sem(vals)) if vals.size >= 2 else 0.0
             st = _baseline_time_stats(mat, times)
             stats_by_key[key] = st
             ax.axhline(1.0, color="0.75", ls="--", lw=0.9, zorder=0)
-            # Individual sample traces (light spaghetti under the mean)
-            for s in range(mat.shape[1]):
-                y = mat[:, s]
-                ok = np.isfinite(times) & np.isfinite(y)
-                if int(ok.sum()) < 2:
-                    continue
-                ax.plot(
+            ok = np.isfinite(times) & np.isfinite(mean)
+            if ok.any():
+                sem_plot = np.where(np.isfinite(sem[ok]), sem[ok], 0.0)
+                ax.fill_between(
                     times[ok],
-                    y[ok],
-                    color="0.65",
-                    alpha=0.28,
-                    lw=0.8,
+                    mean[ok] - sem_plot,
+                    mean[ok] + sem_plot,
+                    color=color,
+                    alpha=0.22,
+                    linewidth=0,
                     zorder=1,
                 )
-            ax.errorbar(
-                times,
-                mean,
-                yerr=sem,
-                fmt="o-",
-                color="#6A1B9A",
-                markersize=5,
-                lw=1.2,
-                capsize=3,
-                ecolor="0.45",
-                zorder=2,
-            )
-            # n per time point under the mean markers
-            y0, y1 = ax.get_ylim()
-            span = max(y1 - y0, 1e-6)
-            for t, m, n in zip(times, mean, n_at_t):
-                if not (np.isfinite(t) and np.isfinite(m)):
+                ax.plot(
+                    times[ok],
+                    mean[ok],
+                    color=color,
+                    lw=1.5,
+                    marker="o",
+                    markersize=5,
+                    zorder=2,
+                )
+            # n per time just above the x-axis (inside axes)
+            for t, n in zip(times, n_at_t):
+                if not np.isfinite(t) or int(n) <= 0:
                     continue
                 ax.text(
                     float(t),
-                    float(m) - 0.045 * span,
+                    0.02,
                     f"n={int(n)}",
                     ha="center",
-                    va="top",
+                    va="bottom",
                     fontsize=6.5,
                     color="0.45",
+                    transform=ax.get_xaxis_transform(),
+                    clip_on=False,
                     zorder=3,
                 )
-            ax.set_ylim(y0 - 0.08 * span, y1 + 0.02 * span)
             ax.set_ylabel(ylabels.get(key, key))
-            ax.set_xlabel("Time [min]")
+            ax.set_xlabel("Time [min]", labelpad=10)
             # Tick only observed time points (no dense auto ticks)
             t_ticks = times[np.isfinite(times)]
             ax.set_xticks(t_ticks)
@@ -1377,8 +1373,8 @@ def plot_dcciv_baseline_vs_time(data: dict | None, out_dir: Path):
             ax.set_visible(False)
 
         fig.suptitle(
-            r"dCCIV baseline (per-sample mean-normalised; light = pairs, "
-            r"mean $\pm$ SEM; $n$ per time)"
+            r"dCCIV baseline (per-sample mean-normalised; "
+            r"mean $\pm$ SEM band; $n$ per time)"
             "\n"
             r"Omnibus time test + pairwise Wilcoxon/Holm in 41b; "
             r"dashed = 1; Time [min]",
