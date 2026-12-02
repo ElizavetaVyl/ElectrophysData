@@ -66,12 +66,12 @@ MIN_N_FOR_AXIS_START = 3
 MIN_N_FOR_TEST = 3
 SHAPIRO_ALPHA = 0.05
 # Multiple-testing for stars on the plot: "none" | "fdr" | "holm"
-# Default "none" for exploratory plasticity figures (raw p); FDR/Holm still logged.
-P_ADJUST_METHOD = "none"
+# Default FDR on the time-course (not raw — raw is only in *_stats).
+P_ADJUST_METHOD = "fdr"
 # Draw individual pair traces (thin). Off by default — mean ± SEM band instead.
 SHOW_INDIVIDUAL_TRACES = False
-# Pointwise raw/FDR/Holm stars on the main time-course (off — too noisy / overlaps).
-SHOW_POINTWISE_STARS = False
+# Pointwise stars on the main time-course (FDR by default).
+SHOW_POINTWISE_STARS = True
 # Extra gate: if True, hide post-hoc stars when omnibus is ns.
 # Default False: always compute & show post-hoc; omnibus still reported.
 USE_OMNIBUS_GATE = False
@@ -1182,7 +1182,8 @@ def _plot_metric_curves(
 
         if SHOW_POINTWISE_STARS:
             st = stats_by_key[key]
-            star_y = 1.42 if dtag in ("12", "ch0") else 1.32
+            # Stars sit near the top of [0, 1.5], stacked by direction
+            star_y = 1.40 if dtag in ("12", "ch0") else 1.30
             for i, t in enumerate(times):
                 if t <= 0 or not in_x[i]:
                     continue
@@ -1222,26 +1223,26 @@ def _plot_metric_curves(
     else:
         ax.set_xticks(tick_t)
         ax.set_xticklabels([f"{t:g}" for t in tick_t], fontsize=8)
-    ax.set_xlabel("Time [min]")
+    ax.tick_params(axis="x", pad=2)
+    ax.set_xlabel("Time [min]", labelpad=10)
     ax.set_ylabel(_family_ylabel(present[0], ylabels, present))
     ax.legend(handles=handles, frameon=False, fontsize=8, loc="upper right")
     style_pub_ax(ax)
 
     if show_n:
-        # n just above bottom spine, outside data clash with cluster labels
+        # n just above the x-axis (inside axes), clear of tick labels below the spine
         for t, n in zip(times, n_at_t):
             if t < t_min - 1e-9 or t > t_max + 1e-9 or int(n) <= 0:
                 continue
             ax.text(
                 t,
-                -0.02,
+                0.06,
                 str(int(n)),
                 ha="center",
-                va="top",
+                va="bottom",
                 fontsize=7,
-                color="0.4",
-                transform=ax.get_xaxis_transform(),
-                clip_on=False,
+                color="0.35",
+                zorder=4,
             )
 
     return {"t_min": t_min, "t_max": t_max, "present": present}
@@ -1567,8 +1568,8 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
                 title
                 + "\n"
                 r"grey = baseline ($t\leq 0$); dashed $t=0$; dotted $y=1$; "
-                r"band = SEM; shade = sig. cluster; $n$ below axis; "
-                r"bottom = AUC",
+                r"band = SEM; stars = FDR vs baseline; shade = sig. cluster; "
+                r"$n$ above x-axis; bottom = AUC",
                 fontsize=11,
                 color="0.15",
             )
@@ -1624,9 +1625,9 @@ def parse_args():
         help="Post-hoc test for ALL times of a curve (default auto)",
     )
     p.add_argument(
-        "--stars",
+        "--no-stars",
         action="store_true",
-        help="Draw pointwise post-hoc stars on the main time-course (off by default)",
+        help="Hide pointwise FDR stars on the main time-course",
     )
     return p.parse_args()
 
@@ -1639,8 +1640,8 @@ def main():
         P_ADJUST_METHOD = args.p_adjust
     if args.individuals:
         SHOW_INDIVIDUAL_TRACES = True
-    if args.stars:
-        SHOW_POINTWISE_STARS = True
+    if args.no_stars:
+        SHOW_POINTWISE_STARS = False
     if args.omnibus:
         USE_OMNIBUS_GATE = True
     if args.no_omnibus:
