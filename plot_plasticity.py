@@ -1141,17 +1141,29 @@ def _plot_metric_curves(
                 ax.plot(
                     times[ok], y[ok], color=color, alpha=0.18, lw=0.7, zorder=2
                 )
-        mean = np.nanmean(mat, axis=1)
-        with np.errstate(invalid="ignore"):
-            sem = stats.sem(mat, axis=1, nan_policy="omit")
-        sem = np.asarray(sem, dtype=float)
+        # Per-time mean±SEM; skip times with <1 (mean) / <2 (SEM) finite values
+        # (empty Excel cells → NaN; avoids "Mean of empty slice" / SmallSampleWarning)
+        n_t = mat.shape[0]
+        mean = np.full(n_t, np.nan, dtype=float)
+        sem = np.full(n_t, np.nan, dtype=float)
+        for ti in range(n_t):
+            vals = mat[ti, :]
+            vals = vals[np.isfinite(vals)]
+            if vals.size < 1:
+                continue
+            mean[ti] = float(np.mean(vals))
+            if vals.size >= 2:
+                sem[ti] = float(stats.sem(vals))
+            else:
+                sem[ti] = 0.0
         in_x = (times >= t_min - 1e-9) & (times <= t_max + 1e-9)
-        okm = np.isfinite(mean) & np.isfinite(sem) & in_x
+        okm = np.isfinite(mean) & in_x
         if okm.any():
+            sem_plot = np.where(np.isfinite(sem[okm]), sem[okm], 0.0)
             ax.fill_between(
                 times[okm],
-                mean[okm] - sem[okm],
-                mean[okm] + sem[okm],
+                mean[okm] - sem_plot,
+                mean[okm] + sem_plot,
                 color=color,
                 alpha=0.22,
                 linewidth=0,
