@@ -16,14 +16,15 @@ Sheet (first version):
 Output:
   <data_folder>/plasticity figures/
 
-Baseline: t ≤ 0. Omnibus time effect first (LMM / cluster-OLS / Kruskal–Wallis);
-only if omnibus p < 0.05 are post-hoc stars drawn (each t>0 vs pooled
-baseline; --p-adjust none|fdr|holm). Mean ± SEM as line + shaded band.
+Baseline: t ≤ 0. Omnibus time effect always computed (reported). Post-hoc
+each t>0 vs pooled baseline always computed; stars on main plot by default
+are not gated by omnibus (--omnibus to gate). Companion *_stats.png for
+every figure (table + -log10 raw-p bars). Mean ± SEM as line + shaded band.
 
 CLI:
   python plot_plasticity.py --folder PATH
   python plot_plasticity.py --folder PATH --sheet "Alternating (young)"
-  python plot_plasticity.py --folder PATH --no-omnibus
+  python plot_plasticity.py --folder PATH --omnibus
 """
 
 from __future__ import annotations
@@ -69,8 +70,9 @@ SHAPIRO_ALPHA = 0.05
 P_ADJUST_METHOD = "none"
 # Draw individual pair traces (thin). Off by default — mean ± SEM band instead.
 SHOW_INDIVIDUAL_TRACES = False
-# Extra gate: only draw post-hoc stars if omnibus time effect is significant.
-USE_OMNIBUS_GATE = True
+# Extra gate: if True, hide post-hoc stars when omnibus is ns.
+# Default False: always compute & show post-hoc; omnibus still reported.
+USE_OMNIBUS_GATE = False
 OMNIBUS_ALPHA = 0.05
 
 # Direction colours (aligned with general-properties warm→purple palette)
@@ -813,11 +815,38 @@ def post_vs_baseline_stats(
 # ---------------------------------------------------------------------------
 # Plotting
 # ---------------------------------------------------------------------------
+def _family_ylabel(key: str, ylabels: dict[str, str], present: list[str]) -> str:
+    family = {
+        "CC12": r"$CC$ (norm)",
+        "CC21": r"$CC$ (norm)",
+        "Gj12": r"$G_j$ (norm)",
+        "Gj21": r"$G_j$ (norm)",
+        "Rin0": r"$R_{in}$ (norm)",
+        "Rin2": r"$R_{in}$ (norm)",
+        "Vm0": r"$E_m$ (norm)",
+        "Vm2": r"$E_m$ (norm)",
+        "Spike12": r"spike amp (norm)",
+        "Spike21": r"spike amp (norm)",
+        "Spikelet12": r"spikelet amp (norm)",
+        "Spikelet21": r"spikelet amp (norm)",
+        "Ratio12": r"$CC_a$ (norm)",
+        "Ratio21": r"$CC_a$ (norm)",
+        "Onset12": r"onset delay (norm)",
+        "Onset21": r"onset delay (norm)",
+        "Peak12": r"peak delay (norm)",
+        "Peak21": r"peak delay (norm)",
+    }
+    if len(present) == 1:
+        return ylabels[present[0]]
+    return family.get(present[0], "normalised value")
+
+
 def _plot_metric_curves(
     ax,
     times: np.ndarray,
     keys: list[str],
     data: dict,
+    stats_by_key: dict[str, dict],
     *,
     show_n: bool = True,
 ):
@@ -891,30 +920,8 @@ def _plot_metric_curves(
                 label=label,
             )
 
-        # stats: omnibus gate + post vs pooled baseline
-        st = post_vs_baseline_stats(mat, times)
-        om = st["omnibus"]
-        gate_txt = (
-            f"omnibus {om['omnibus_method']} {format_p(om['omnibus_p'])}"
-            f"{'*' if om.get('omnibus_sig') else ' ns'}"
-            f" → {'stars ON' if st['omnibus_gate_ok'] else 'stars OFF'}"
-            if st["omnibus_gate"]
-            else "omnibus gate off"
-        )
-        print(
-            f"  [{key}] {gate_txt}; baseline n={st['baseline_n']}; "
-            f"post ({st['adjust']}): "
-            + ", ".join(
-                f"t={times[i]:g} {st['tests'][i]} {format_p(st['raw_p'][i])}"
-                f"→plot {p_to_stars(st['p_adj'][i])}"
-                f" / ungated {p_to_stars(st['p_star_ungated'][i])}"
-                f" / FDR {format_p(st['p_fdr'][i])}"
-                f" / Holm {format_p(st['p_holm'][i])}"
-                for i in range(len(times))
-                if times[i] > 0 and st["raw_p"][i] is not None
-            )
-        )
-        # stars near top of fixed [0, 1.5] so they stay visible
+        st = stats_by_key[key]
+        # Always plot post-hoc stars from p_adj (gate may blank them if enabled)
         star_y = 1.42 if dtag in ("12", "ch0") else 1.32
         for i, t in enumerate(times):
             if t <= 0 or not in_x[i]:
@@ -939,14 +946,15 @@ def _plot_metric_curves(
             Line2D([0], [0], color=color, marker="o", lw=1.8, markersize=4.5, label=label)
         )
 
-        # small omnibus note (per curve, stacked)
-        if st["omnibus_gate"] and np.isfinite(om["omnibus_p"]):
+        # omnibus note (informational; does not hide post-hoc when gate off)
+        om = st["omnibus"]
+        if np.isfinite(om["omnibus_p"]):
             y_note = 1.48 if dtag in ("12", "ch0") else 1.40
             ax.text(
                 t_min,
                 y_note,
                 f"{label}: omnibus {format_p(om['omnibus_p'])}"
-                + ("" if om.get("omnibus_sig") else " (no stars)"),
+                + (" *" if om.get("omnibus_sig") else " ns"),
                 ha="left",
                 va="top",
                 fontsize=7,
@@ -957,40 +965,14 @@ def _plot_metric_curves(
     # Fixed preliminary y-range
     ax.set_ylim(0.0, 1.5)
     ax.set_xlim(t_min - 0.3, t_max + 0.3)
-    # ticks only at observed times within view
     tick_t = times[(times >= t_min - 1e-9) & (times <= t_max + 1e-9)]
     ax.set_xticks(tick_t)
     ax.set_xticklabels([f"{t:g}" for t in tick_t], fontsize=8)
     ax.set_xlabel("Time [min]")
-    family = {
-        "CC12": r"$CC$ (norm)",
-        "CC21": r"$CC$ (norm)",
-        "Gj12": r"$G_j$ (norm)",
-        "Gj21": r"$G_j$ (norm)",
-        "Rin0": r"$R_{in}$ (norm)",
-        "Rin2": r"$R_{in}$ (norm)",
-        "Vm0": r"$E_m$ (norm)",
-        "Vm2": r"$E_m$ (norm)",
-        "Spike12": r"spike amp (norm)",
-        "Spike21": r"spike amp (norm)",
-        "Spikelet12": r"spikelet amp (norm)",
-        "Spikelet21": r"spikelet amp (norm)",
-        "Ratio12": r"$CC_a$ (norm)",
-        "Ratio21": r"$CC_a$ (norm)",
-        "Onset12": r"onset delay (norm)",
-        "Onset21": r"onset delay (norm)",
-        "Peak12": r"peak delay (norm)",
-        "Peak21": r"peak delay (norm)",
-    }
-    if len(present) == 1:
-        ax.set_ylabel(ylabels[present[0]])
-    else:
-        ax.set_ylabel(family.get(present[0], "normalised value"))
-
+    ax.set_ylabel(_family_ylabel(present[0], ylabels, present))
     ax.legend(handles=handles, frameon=False, fontsize=8, loc="upper right")
     style_pub_ax(ax)
 
-    # n as digits along the bottom (no grey dashed twin-axis line)
     if show_n:
         for t, n in zip(times, n_at_t):
             if t < t_min - 1e-9 or t > t_max + 1e-9:
@@ -1009,17 +991,144 @@ def _plot_metric_curves(
             )
 
 
+def _stats_lines_for_keys(
+    times: np.ndarray,
+    keys: list[str],
+    data: dict,
+    stats_by_key: dict[str, dict],
+) -> list[str]:
+    ylabels = data["ylabels"]
+    lines: list[str] = [
+        "Plasticity stats companion",
+        "Omnibus: LMM / cluster-OLS / Kruskal–Wallis over time (always computed).",
+        "Post-hoc: each t>0 vs pooled baseline (t≤0); Welch or Mann–Whitney.",
+        f"Stars on main plot use --p-adjust={P_ADJUST_METHOD!r}"
+        + (" + omnibus gate" if USE_OMNIBUS_GATE else " (omnibus does NOT hide stars)."),
+        "Below: raw / FDR / Holm always shown even if omnibus is ns.",
+        "",
+    ]
+    for key in keys:
+        if key not in stats_by_key:
+            continue
+        st = stats_by_key[key]
+        om = st["omnibus"]
+        ylab = ylabels.get(key, key)
+        lines.append(
+            f"{key} ({ylab}): omnibus {om.get('omnibus_method', '?')} "
+            f"{format_p(om.get('omnibus_p'))} "
+            f"(stat={om.get('omnibus_stat', float('nan')):.3g}, "
+            f"df={om.get('omnibus_df')}"
+            + (
+                f"; {om['omnibus_note']}"
+                if om.get("omnibus_note") and "OK" not in str(om.get("omnibus_note"))
+                else ""
+            )
+            + f"); baseline_n={st['baseline_n']}"
+        )
+        lines.append(
+            f"  {'t':>6}  {'n':>3}  {'test':<16}  {'raw':>10}  "
+            f"{'FDR':>10}  {'Holm':>10}  star"
+        )
+        for i, t in enumerate(times):
+            if t <= 0 or st["raw_p"][i] is None:
+                continue
+            star = p_to_stars(st["p_star_ungated"][i])
+            lines.append(
+                f"  {t:6g}  {st['n_post'][i]:3d}  {st['tests'][i]:<16}  "
+                f"{format_p(st['raw_p'][i]):>10}  "
+                f"{format_p(st['p_fdr'][i]):>10}  "
+                f"{format_p(st['p_holm'][i]):>10}  {star}"
+            )
+        lines.append("")
+    return lines
+
+
+def _plot_stats_companion(
+    out_dir: Path,
+    outfile_main: str,
+    title: str,
+    times: np.ndarray,
+    keys: list[str],
+    data: dict,
+    stats_by_key: dict[str, dict],
+):
+    """Text table + -log10(p) bars for post-hoc raw p (always, even if omnibus ns)."""
+    present = [k for k in keys if k in stats_by_key]
+    if not present:
+        return
+    lines = _stats_lines_for_keys(times, present, data, stats_by_key)
+
+    post_idx = [i for i, t in enumerate(times) if t > 0]
+    n_post = len(post_idx)
+    n_metrics = len(present)
+
+    fig_h = max(4.5, 0.22 * len(lines) + 2.8 + 1.2 * n_metrics)
+    fig = plt.figure(figsize=(11.0, fig_h), constrained_layout=True)
+    gs = fig.add_gridspec(1 + n_metrics, 1, height_ratios=[2.2] + [1.0] * n_metrics)
+    ax_txt = fig.add_subplot(gs[0, 0])
+    ax_txt.axis("off")
+    ax_txt.set_title(title + " — stats", fontsize=11, color="0.15", loc="left")
+    ax_txt.text(
+        0.01,
+        0.98,
+        "\n".join(lines),
+        transform=ax_txt.transAxes,
+        ha="left",
+        va="top",
+        fontsize=8,
+        family="monospace",
+        color="0.15",
+    )
+
+    for row, key in enumerate(present):
+        ax = fig.add_subplot(gs[1 + row, 0])
+        st = stats_by_key[key]
+        dtag = data["directions"].get(key, "12")
+        color = DIR_COLOR.get(dtag, COLOR_12)
+        xs, ys, labels = [], [], []
+        for i in post_idx:
+            p = st["raw_p"][i]
+            if p is None or not np.isfinite(p) or p <= 0:
+                continue
+            xs.append(float(times[i]))
+            ys.append(float(-np.log10(max(p, 1e-300))))
+            labels.append(p_to_stars(st["p_star_ungated"][i]))
+        if xs:
+            ax.bar(xs, ys, width=max(0.6, 0.35 * (xs[1] - xs[0]) if len(xs) > 1 else 1.0),
+                   color=color, alpha=0.75, edgecolor="0.2", linewidth=0.4)
+            for x, y, lab in zip(xs, ys, labels):
+                if lab != "ns":
+                    ax.text(x, y + 0.05, lab, ha="center", va="bottom", fontsize=8, color=color)
+        ax.axhline(-np.log10(0.05), color="0.4", ls="--", lw=0.8)
+        ax.set_ylabel(r"$-\log_{10}p$ (raw)")
+        ax.set_xlabel("Time [min]" if row == n_metrics - 1 else "")
+        ax.set_title(
+            f"{key}: post-hoc vs baseline (raw); dashed = p=0.05; "
+            f"omnibus {format_p(st['omnibus'].get('omnibus_p'))}",
+            fontsize=9,
+            color="0.2",
+            loc="left",
+        )
+        style_pub_ax(ax)
+
+    stem = Path(outfile_main).stem
+    savefig(fig, out_dir, f"{stem}_stats.png")
+
+
 def plot_plasticity_figures(data: dict, out_dir: Path):
     times = np.asarray(data["times"], dtype=float)
     sheet = data.get("sheet", DEFAULT_SHEET)
     print(f"\nPlasticity figures (sheet {sheet!r}):")
     print(
-        "Stats: (1) omnibus time effect "
-        f"{'ON' if USE_OMNIBUS_GATE else 'OFF'} — "
-        "LMM / cluster-OLS / Kruskal–Wallis; "
-        "(2) each t>0 vs pooled baseline; "
-        f"stars = {P_ADJUST_METHOD!r} only if omnibus p<"
-        f"{OMNIBUS_ALPHA:g} (when gate on)."
+        "Stats: omnibus always computed (LMM / cluster-OLS / KW); "
+        "post-hoc always computed (each t>0 vs pooled baseline); "
+        f"stars on plot = {P_ADJUST_METHOD!r}"
+        + (
+            f", gated by omnibus p<{OMNIBUS_ALPHA:g}"
+            if USE_OMNIBUS_GATE
+            else " (not gated by omnibus)"
+        )
+        + "; companion *_stats.png for every figure."
     )
 
     with plt.rc_context(
@@ -1030,11 +1139,37 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
         }
     ):
         for outfile, title, panels in FIGURE_LAYOUTS:
-            # skip figure if none of its metrics exist
             keys_needed = [k for group in panels for k in group]
-            if not any(k in data["metrics"] for k in keys_needed):
+            present_keys = [k for k in keys_needed if k in data["metrics"]]
+            if not present_keys:
                 print(f"  skip {outfile}: metrics missing")
                 continue
+
+            # Compute stats once per metric (always — even if omnibus ns)
+            stats_by_key: dict[str, dict] = {}
+            for key in present_keys:
+                st = post_vs_baseline_stats(data["metrics"][key], times)
+                stats_by_key[key] = st
+                om = st["omnibus"]
+                gate_txt = (
+                    f"omnibus {om['omnibus_method']} {format_p(om['omnibus_p'])}"
+                    f"{'*' if om.get('omnibus_sig') else ' ns'}"
+                    if np.isfinite(om.get("omnibus_p", float("nan")))
+                    else f"omnibus n/a ({om.get('omnibus_note', '')})"
+                )
+                print(
+                    f"  [{key}] {gate_txt}; baseline n={st['baseline_n']}; "
+                    f"post ({st['adjust']}): "
+                    + ", ".join(
+                        f"t={times[i]:g} {st['tests'][i]} {format_p(st['raw_p'][i])}"
+                        f"→ {p_to_stars(st['p_star_ungated'][i])}"
+                        f" / FDR {format_p(st['p_fdr'][i])}"
+                        f" / Holm {format_p(st['p_holm'][i])}"
+                        for i in range(len(times))
+                        if times[i] > 0 and st["raw_p"][i] is not None
+                    )
+                )
+
             n_panels = len(panels)
             fig_w = 5.2 * n_panels + 0.8
             fig, axes = plt.subplots(
@@ -1043,16 +1178,21 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
             if n_panels == 1:
                 axes = [axes]
             for ax, group in zip(axes, panels):
-                _plot_metric_curves(ax, times, group, data, show_n=True)
+                _plot_metric_curves(
+                    ax, times, group, data, stats_by_key, show_n=True
+                )
             fig.suptitle(
                 title
                 + "\n"
                 r"grey = baseline ($t\leq 0$); dashed $t=0$; dotted $y=1$; "
-                r"band = SEM; stars = post-hoc if omnibus sig.; digits = $n$",
+                r"band = SEM; stars = post-hoc vs baseline; digits = $n$",
                 fontsize=11,
                 color="0.15",
             )
             savefig(fig, out_dir, outfile)
+            _plot_stats_companion(
+                out_dir, outfile, title, times, present_keys, data, stats_by_key
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -1078,9 +1218,15 @@ def parse_args():
         help="Also draw thin individual pair traces",
     )
     p.add_argument(
+        "--omnibus",
+        action="store_true",
+        help="Gate post-hoc stars: hide them when omnibus is ns "
+        "(default: always show post-hoc; omnibus still reported)",
+    )
+    p.add_argument(
         "--no-omnibus",
         action="store_true",
-        help="Do not gate post-hoc stars on omnibus time effect",
+        help="Explicitly disable omnibus gating (default behaviour)",
     )
     return p.parse_args()
 
@@ -1092,6 +1238,8 @@ def main():
         P_ADJUST_METHOD = args.p_adjust
     if args.individuals:
         SHOW_INDIVIDUAL_TRACES = True
+    if args.omnibus:
+        USE_OMNIBUS_GATE = True
     if args.no_omnibus:
         USE_OMNIBUS_GATE = False
     folder = ask_data_folder(args.folder)
