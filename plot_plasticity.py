@@ -74,6 +74,10 @@ SHOW_INDIVIDUAL_TRACES = False
 # Default False: always compute & show post-hoc; omnibus still reported.
 USE_OMNIBUS_GATE = False
 OMNIBUS_ALPHA = 0.05
+# Exploratory extras: temporal clusters + post AUC (no predefined epochs).
+CLUSTER_ALPHA = 0.05
+CLUSTER_N_PERM = 999
+CLUSTER_SEED = 0
 
 # Direction colours (aligned with general-properties warm→purple palette)
 COLOR_12 = "#D84315"
@@ -796,6 +800,9 @@ def post_vs_baseline_stats(
     else:
         p_plot = [None] * len(times)
 
+    cluster = temporal_cluster_stats(mat, times)
+    auc = auc_post_stats(mat, times)
+
     return {
         "baseline_n": int(len(baseline)),
         "raw_p": raw_p,
@@ -809,6 +816,208 @@ def post_vs_baseline_stats(
         "omnibus": omni,
         "omnibus_gate": bool(omnibus_gate),
         "omnibus_gate_ok": bool(gate_ok),
+        "cluster": cluster,
+        "auc": auc,
+    }
+
+
+def _sample_baseline_means(mat: np.ndarray, times: np.ndarray) -> np.ndarray:
+    base = np.asarray(times, dtype=float) <= 0
+    with np.errstate(all="ignore"):
+        b = np.nanmean(mat[base, :], axis=0)
+    return np.asarray(b, dtype=float)
+
+
+def _one_sample_t_p(x: np.ndarray) -> tuple[float, float]:
+    x = np.asarray(x, dtype=float)
+    x = x[np.isfinite(x)]
+    if len(x) < 2 or np.allclose(x, 0.0):
+        return 0.0, 1.0
+    try:
+        res = stats.ttest_1samp(x, popmean=0.0, nan_policy="omit")
+        t = float(res.statistic) if np.isfinite(res.statistic) else 0.0
+        p = float(res.pvalue) if np.isfinite(res.pvalue) else 1.0
+        return t, p
+    except Exception:
+        return 0.0, 1.0
+
+
+def _contiguous_clusters(
+    sig: np.ndarray, mass: np.ndarray
+) -> list[tuple[int, int, float]]:
+    """Return (i0, i1_exclusive, mass_sum) for contiguous True runs."""
+    sig = np.asarray(sig, dtype=bool)
+    mass = np.asarray(mass, dtype=float)
+    out: list[tuple[int, int, float]] = []
+    n = len(sig)
+    i = 0
+    while i < n:
+        if not sig[i]:
+            i += 1
+            continue
+        j = i + 1
+        while j < n and sig[j]:
+            j += 1
+        out.append((i, j, float(np.nansum(mass[i:j]))))
+        i = j
+    return out
+
+
+def temporal_cluster_stats(
+    mat: np.ndarray,
+    times: np.ndarray,
+    *,
+    alpha: float | None = None,
+    n_perm: int | None = None,
+    seed: int = CLUSTER_SEED,
+) -> dict:
+    """
+    Epoch-free temporal cluster test on baseline-subtracted post series.
+
+    For each pair: delta(t) = y(t) − mean(y at t≤0).
+    At each t>0: one-sample t on deltas across pairs.
+    Cluster = consecutive times with raw p < alpha; mass = sum |t|.
+    Null: sign-flip each pair's whole delta series (n_perm); cluster p from
+    max null mass. Finds sustained OR transient chunks without predefined epochs.
+    """
+    if alpha is None:
+        alpha = CLUSTER_ALPHA
+    if n_perm is None:
+        n_perm = CLUSTER_N_PERM
+    times = np.asarray(times, dtype=float)
+    mat = np.asarray(mat, dtype=float)
+    post_idx = np.where(times > 0)[0]
+    empty = {
+        "clusters": [],
+        "post_idx": post_idx,
+        "tstats": np.array([]),
+        "pvals": np.array([]),
+        "alpha": float(alpha),
+        "n_perm": int(n_perm),
+        "note": "",
+    }
+    if len(post_idx) < 1:
+        empty["note"] = "no post times"
+        return empty
+    bmean = _sample_baseline_means(mat, times)
+    deltas = mat[post_idx, :] - bmean[np.newaxis, :]
+    n_post, n_samp = deltas.shape
+    if n_samp < 2:
+        empty["note"] = "need ≥2 pairs"
+        return empty
+
+    tstats = np.zeros(n_post, dtype=float)
+    pvals = np.ones(n_post, dtype=float)
+    for k in range(n_post):
+        tstats[k], pvals[k] = _one_sample_t_p(deltas[k, :])
+    sig = pvals < alpha
+    mass = np.abs(tstats)
+    obs = _contiguous_clusters(sig, mass)
+
+    rng = np.random.default_rng(seed)
+    null_max = np.zeros(int(n_perm), dtype=float)
+    for b in range(int(n_perm)):
+        signs = rng.choice(np.array([-1.0, 1.0]), size=n_samp)
+        dperm = deltas * signs[np.newaxis, :]
+        ts = np.zeros(n_post, dtype=float)
+        ps = np.ones(n_post, dtype=float)
+        for k in range(n_post):
+            ts[k], ps[k] = _one_sample_t_p(dperm[k, :])
+        cl = _contiguous_clusters(ps < alpha, np.abs(ts))
+        null_max[b] = max((c[2] for c in cl), default=0.0)
+
+    clusters = []
+    for i0, i1, m in obs:
+        p_cl = float((1 + np.sum(null_max >= m - 1e-12)) / (1 + n_perm))
+        clusters.append(
+            {
+                "t0": float(times[post_idx[i0]]),
+                "t1": float(times[post_idx[i1 - 1]]),
+                "i0": int(post_idx[i0]),
+                "i1": int(post_idx[i1 - 1]),
+                "n_times": int(i1 - i0),
+                "mass": float(m),
+                "p": p_cl,
+                "direction": "down" if float(np.nanmean(tstats[i0:i1])) < 0 else "up",
+                "sig": bool(p_cl < alpha),
+            }
+        )
+    return {
+        "clusters": clusters,
+        "post_idx": post_idx,
+        "tstats": tstats,
+        "pvals": pvals,
+        "alpha": float(alpha),
+        "n_perm": int(n_perm),
+        "note": "OK",
+    }
+
+
+def auc_post_stats(mat: np.ndarray, times: np.ndarray) -> dict:
+    """
+    Epoch-free summary: per-pair signed AUC of (y − baseline_mean) for t>0
+    (trapezoid over time in minutes). Also negative-only AUC (depression area).
+    Group test: Wilcoxon signed-rank of AUCs vs 0.
+    """
+    times = np.asarray(times, dtype=float)
+    mat = np.asarray(mat, dtype=float)
+    post = times > 0
+    t_post = times[post]
+    bmean = _sample_baseline_means(mat, times)
+    n_samp = mat.shape[1]
+    auc_signed = np.full(n_samp, np.nan, dtype=float)
+    auc_neg = np.full(n_samp, np.nan, dtype=float)
+    trapz = getattr(np, "trapezoid", np.trapz)
+    for s in range(n_samp):
+        y = mat[post, s]
+        ok = np.isfinite(y) & np.isfinite(t_post)
+        if int(ok.sum()) < 2 or not np.isfinite(bmean[s]):
+            continue
+        dev = y[ok] - float(bmean[s])
+        tt = t_post[ok]
+        auc_signed[s] = float(trapz(dev, tt))
+        neg = np.minimum(dev, 0.0)
+        auc_neg[s] = float(trapz(neg, tt))
+
+    def _test_auc(vals: np.ndarray) -> dict:
+        x = vals[np.isfinite(vals)]
+        out = {
+            "n": int(len(x)),
+            "mean": float("nan"),
+            "sem": float("nan"),
+            "p": float("nan"),
+            "test": "n/a",
+            "stars": "ns",
+        }
+        if len(x) < 3:
+            return out
+        out["mean"] = float(np.mean(x))
+        out["sem"] = float(stats.sem(x))
+        if np.allclose(x, 0.0):
+            out["p"] = 1.0
+            out["test"] = "Wilcoxon vs 0"
+            out["stars"] = "ns"
+            return out
+        try:
+            res = stats.wilcoxon(x, alternative="two-sided", zero_method="wilcox")
+            out["p"] = float(res.pvalue)
+            out["test"] = "Wilcoxon vs 0"
+        except Exception:
+            res = stats.ttest_1samp(x, popmean=0.0)
+            out["p"] = float(res.pvalue)
+            out["test"] = "t-test vs 0"
+        out["stars"] = p_to_stars(out["p"])
+        return out
+
+    signed = _test_auc(auc_signed)
+    neg = _test_auc(auc_neg)
+    return {
+        "auc_signed": auc_signed,
+        "auc_neg": auc_neg,
+        "signed": signed,
+        "neg": neg,
+        "unit": "norm·min",
+        "note": "AUC of (y − pair baseline mean) for t>0; neg = only below baseline",
     }
 
 
@@ -921,6 +1130,28 @@ def _plot_metric_curves(
             )
 
         st = stats_by_key[key]
+        # Shade significant temporal clusters (epoch-free)
+        for cl in st.get("cluster", {}).get("clusters", []):
+            if not cl.get("sig"):
+                continue
+            ax.axvspan(
+                cl["t0"] - 0.35,
+                cl["t1"] + 0.35,
+                color=color,
+                alpha=0.10,
+                zorder=1,
+            )
+            ax.text(
+                0.5 * (cl["t0"] + cl["t1"]),
+                0.12 if dtag in ("12", "ch0") else 0.20,
+                f"cluster {format_p(cl['p'])}",
+                ha="center",
+                va="bottom",
+                fontsize=7,
+                color=color,
+                zorder=5,
+            )
+
         # Always plot post-hoc stars from p_adj (gate may blank them if enabled)
         star_y = 1.42 if dtag in ("12", "ch0") else 1.32
         for i, t in enumerate(times):
@@ -946,15 +1177,24 @@ def _plot_metric_curves(
             Line2D([0], [0], color=color, marker="o", lw=1.8, markersize=4.5, label=label)
         )
 
-        # omnibus note (informational; does not hide post-hoc when gate off)
+        # short note: omnibus + AUC
         om = st["omnibus"]
-        if np.isfinite(om["omnibus_p"]):
-            y_note = 1.48 if dtag in ("12", "ch0") else 1.40
+        auc = st.get("auc", {})
+        auc_s = auc.get("signed", {})
+        y_note = 1.48 if dtag in ("12", "ch0") else 1.40
+        bits = []
+        if np.isfinite(om.get("omnibus_p", float("nan"))):
+            bits.append(
+                f"omnibus {format_p(om['omnibus_p'])}"
+                + (" *" if om.get("omnibus_sig") else " ns")
+            )
+        if auc_s.get("n", 0) >= 3 and np.isfinite(auc_s.get("p", float("nan"))):
+            bits.append(f"AUC {format_p(auc_s['p'])} {auc_s.get('stars', '')}")
+        if bits:
             ax.text(
                 t_min,
                 y_note,
-                f"{label}: omnibus {format_p(om['omnibus_p'])}"
-                + (" *" if om.get("omnibus_sig") else " ns"),
+                f"{label}: " + "; ".join(bits),
                 ha="left",
                 va="top",
                 fontsize=7,
@@ -999,12 +1239,15 @@ def _stats_lines_for_keys(
 ) -> list[str]:
     ylabels = data["ylabels"]
     lines: list[str] = [
-        "Plasticity stats companion",
-        "Omnibus: LMM / cluster-OLS / Kruskal–Wallis over time (always computed).",
-        "Post-hoc: each t>0 vs pooled baseline (t≤0); Welch or Mann–Whitney.",
-        f"Stars on main plot use --p-adjust={P_ADJUST_METHOD!r}"
-        + (" + omnibus gate" if USE_OMNIBUS_GATE else " (omnibus does NOT hide stars)."),
-        "Below: raw / FDR / Holm always shown even if omnibus is ns.",
+        "Plasticity stats companion (exploratory bundle)",
+        "1) Omnibus over time (LMM / cluster-OLS / KW).",
+        "2) Post-hoc each t>0 vs pooled baseline (Welch/MW); raw/FDR/Holm.",
+        "3) Temporal CLUSTER: consecutive raw-p<0.05 on (y−baseline); "
+        "one cluster-p via sign-flip perm — finds sustained OR transient chunks.",
+        "4) AUC: per-pair trapezoid of (y−baseline) for all t>0; Wilcoxon vs 0 "
+        "(signed + negative-only). No predefined epochs.",
+        f"Stars on main plot: --p-adjust={P_ADJUST_METHOD!r}"
+        + (" + omnibus gate." if USE_OMNIBUS_GATE else "."),
         "",
     ]
     for key in keys:
@@ -1025,6 +1268,33 @@ def _stats_lines_for_keys(
             )
             + f"); baseline_n={st['baseline_n']}"
         )
+        # AUC
+        auc = st.get("auc", {})
+        for tag, block in (("signed", auc.get("signed", {})), ("neg-only", auc.get("neg", {}))):
+            if not block:
+                continue
+            lines.append(
+                f"  AUC {tag}: n={block.get('n', 0)}  "
+                f"mean±SEM={block.get('mean', float('nan')):.3g}±"
+                f"{block.get('sem', float('nan')):.3g} {auc.get('unit', '')}  "
+                f"{block.get('test', 'n/a')} {format_p(block.get('p'))} "
+                f"{block.get('stars', '')}"
+            )
+        # Clusters
+        clus = st.get("cluster", {}).get("clusters", [])
+        if not clus:
+            lines.append("  clusters: (none above raw threshold)")
+        else:
+            lines.append(
+                f"  clusters (perm n={st.get('cluster', {}).get('n_perm', '?')}):"
+            )
+            for cl in clus:
+                mark = " *" if cl.get("sig") else ""
+                lines.append(
+                    f"    t={cl['t0']:g}…{cl['t1']:g} ({cl['n_times']} pts, "
+                    f"{cl['direction']}) mass={cl['mass']:.2f}  "
+                    f"{format_p(cl['p'])}{mark}"
+                )
         lines.append(
             f"  {'t':>6}  {'n':>3}  {'test':<16}  {'raw':>10}  "
             f"{'FDR':>10}  {'Holm':>10}  star"
@@ -1099,13 +1369,25 @@ def _plot_stats_companion(
             for x, y, lab in zip(xs, ys, labels):
                 if lab != "ns":
                     ax.text(x, y + 0.05, lab, ha="center", va="bottom", fontsize=8, color=color)
+        # mark cluster spans on the -log10 panel
+        for cl in st.get("cluster", {}).get("clusters", []):
+            ax.axvspan(
+                cl["t0"] - 0.35,
+                cl["t1"] + 0.35,
+                color=color,
+                alpha=0.12 if cl.get("sig") else 0.05,
+                zorder=0,
+            )
         ax.axhline(-np.log10(0.05), color="0.4", ls="--", lw=0.8)
         ax.set_ylabel(r"$-\log_{10}p$ (raw)")
         ax.set_xlabel("Time [min]" if row == n_metrics - 1 else "")
+        auc_s = st.get("auc", {}).get("signed", {})
         ax.set_title(
-            f"{key}: post-hoc vs baseline (raw); dashed = p=0.05; "
-            f"omnibus {format_p(st['omnibus'].get('omnibus_p'))}",
-            fontsize=9,
+            f"{key}: post-hoc raw; dashed p=0.05; "
+            f"omnibus {format_p(st['omnibus'].get('omnibus_p'))}; "
+            f"AUC {format_p(auc_s.get('p'))} {auc_s.get('stars', '')}; "
+            f"shaded = clusters",
+            fontsize=8.5,
             color="0.2",
             loc="left",
         )
@@ -1128,7 +1410,7 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
             if USE_OMNIBUS_GATE
             else " (not gated by omnibus)"
         )
-        + "; companion *_stats.png for every figure."
+        + "; cluster + AUC always computed; companion *_stats.png."
     )
 
     with plt.rc_context(
@@ -1157,8 +1439,21 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
                     if np.isfinite(om.get("omnibus_p", float("nan")))
                     else f"omnibus n/a ({om.get('omnibus_note', '')})"
                 )
+                auc_s = st.get("auc", {}).get("signed", {})
+                clus = st.get("cluster", {}).get("clusters", [])
+                cl_txt = (
+                    "; ".join(
+                        f"[{c['t0']:g}…{c['t1']:g} {c['direction']} "
+                        f"{format_p(c['p'])}{'*' if c.get('sig') else ''}]"
+                        for c in clus
+                    )
+                    if clus
+                    else "none"
+                )
                 print(
-                    f"  [{key}] {gate_txt}; baseline n={st['baseline_n']}; "
+                    f"  [{key}] {gate_txt}; "
+                    f"AUC {format_p(auc_s.get('p'))} {auc_s.get('stars', '')}; "
+                    f"clusters: {cl_txt}; baseline n={st['baseline_n']}; "
                     f"post ({st['adjust']}): "
                     + ", ".join(
                         f"t={times[i]:g} {st['tests'][i]} {format_p(st['raw_p'][i])}"
@@ -1185,7 +1480,7 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
                 title
                 + "\n"
                 r"grey = baseline ($t\leq 0$); dashed $t=0$; dotted $y=1$; "
-                r"band = SEM; stars = post-hoc vs baseline; digits = $n$",
+                r"band = SEM; stars = post-hoc; shade = sig. cluster; digits = $n$",
                 fontsize=11,
                 color="0.15",
             )
@@ -1228,11 +1523,17 @@ def parse_args():
         action="store_true",
         help="Explicitly disable omnibus gating (default behaviour)",
     )
+    p.add_argument(
+        "--n-perm",
+        type=int,
+        default=None,
+        help=f"Sign-flip permutations for temporal clusters (default {CLUSTER_N_PERM})",
+    )
     return p.parse_args()
 
 
 def main():
-    global P_ADJUST_METHOD, SHOW_INDIVIDUAL_TRACES, USE_OMNIBUS_GATE
+    global P_ADJUST_METHOD, SHOW_INDIVIDUAL_TRACES, USE_OMNIBUS_GATE, CLUSTER_N_PERM
     args = parse_args()
     if args.p_adjust is not None:
         P_ADJUST_METHOD = args.p_adjust
@@ -1242,6 +1543,8 @@ def main():
         USE_OMNIBUS_GATE = True
     if args.no_omnibus:
         USE_OMNIBUS_GATE = False
+    if args.n_perm is not None:
+        CLUSTER_N_PERM = max(99, int(args.n_perm))
     folder = ask_data_folder(args.folder)
     excel_path = find_excel(folder)
     out_dir = folder / FIGURES_DIR_NAME
