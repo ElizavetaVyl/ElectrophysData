@@ -1259,9 +1259,10 @@ def _baseline_time_stats(mat: np.ndarray, times: np.ndarray) -> dict:
 
 def plot_dcciv_baseline_vs_time(data: dict | None, out_dir: Path):
     """
-    Mean ± SEM (shaded band) across sample blocks vs Time for normalised
-    dCCIV baseline metrics. No individual traces.
-    Companion: pairwise Wilcoxon (Holm) + omnibus time test (LMM or cluster-OLS).
+    dCCIV baseline vs time — two figure styles (same stats):
+      41  — light individual traces + mean±SEM errorbars
+      41c — mean±SEM shaded band only (no individuals)
+    Companion 41b: pairwise Wilcoxon (Holm) + omnibus time test.
     """
     if data is None:
         print("Skipping dCCIV baseline plots: sheet not loaded.")
@@ -1279,14 +1280,28 @@ def plot_dcciv_baseline_vs_time(data: dict | None, out_dir: Path):
     n_rows = int(np.ceil(n_panels / n_cols))
     stats_by_key: dict[str, dict] = {}
     color = "#6A1B9A"
+    # Precompute means / SEM / n and stats once for both figure styles
+    series: dict[str, dict] = {}
+    for key in keys:
+        mat = metrics[key]
+        n_t = mat.shape[0]
+        mean = np.full(n_t, np.nan, dtype=float)
+        sem = np.full(n_t, np.nan, dtype=float)
+        n_at_t = np.zeros(n_t, dtype=int)
+        for t in range(n_t):
+            vals = mat[t, :]
+            vals = vals[np.isfinite(vals)]
+            n_at_t[t] = int(vals.size)
+            if vals.size < 1:
+                continue
+            mean[t] = float(np.mean(vals))
+            sem[t] = float(stats.sem(vals)) if vals.size >= 2 else 0.0
+        st = _baseline_time_stats(mat, times)
+        stats_by_key[key] = st
+        series[key] = {"mean": mean, "sem": sem, "n_at_t": n_at_t, "mat": mat}
 
-    with plt.rc_context(
-        {
-            "font.family": "sans-serif",
-            "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
-            "axes.unicode_minus": False,
-        }
-    ):
+    def _draw_panels(*, style: str):
+        """style: 'traces' | 'band'."""
         fig, axes = plt.subplots(
             n_rows,
             n_cols,
@@ -1296,44 +1311,61 @@ def plot_dcciv_baseline_vs_time(data: dict | None, out_dir: Path):
         )
         axes_flat = np.atleast_1d(axes).ravel()
         for ax, key in zip(axes_flat, keys):
-            mat = metrics[key]
-            n_t = mat.shape[0]
-            mean = np.full(n_t, np.nan, dtype=float)
-            sem = np.full(n_t, np.nan, dtype=float)
-            n_at_t = np.zeros(n_t, dtype=int)
-            for t in range(n_t):
-                vals = mat[t, :]
-                vals = vals[np.isfinite(vals)]
-                n_at_t[t] = int(vals.size)
-                if vals.size < 1:
-                    continue
-                mean[t] = float(np.mean(vals))
-                sem[t] = float(stats.sem(vals)) if vals.size >= 2 else 0.0
-            st = _baseline_time_stats(mat, times)
-            stats_by_key[key] = st
+            mat = series[key]["mat"]
+            mean = series[key]["mean"]
+            sem = series[key]["sem"]
+            n_at_t = series[key]["n_at_t"]
+            st = stats_by_key[key]
             ax.axhline(1.0, color="0.75", ls="--", lw=0.9, zorder=0)
             ok = np.isfinite(times) & np.isfinite(mean)
-            if ok.any():
-                sem_plot = np.where(np.isfinite(sem[ok]), sem[ok], 0.0)
-                ax.fill_between(
-                    times[ok],
-                    mean[ok] - sem_plot,
-                    mean[ok] + sem_plot,
-                    color=color,
-                    alpha=0.22,
-                    linewidth=0,
-                    zorder=1,
-                )
-                ax.plot(
-                    times[ok],
-                    mean[ok],
-                    color=color,
-                    lw=1.5,
-                    marker="o",
-                    markersize=5,
-                    zorder=2,
-                )
-            # n per time just above the x-axis (inside axes)
+            if style == "traces":
+                for s in range(mat.shape[1]):
+                    y = mat[:, s]
+                    ok_s = np.isfinite(times) & np.isfinite(y)
+                    if int(ok_s.sum()) < 2:
+                        continue
+                    ax.plot(
+                        times[ok_s],
+                        y[ok_s],
+                        color="0.65",
+                        alpha=0.28,
+                        lw=0.8,
+                        zorder=1,
+                    )
+                if ok.any():
+                    ax.errorbar(
+                        times[ok],
+                        mean[ok],
+                        yerr=np.where(np.isfinite(sem[ok]), sem[ok], 0.0),
+                        fmt="o-",
+                        color=color,
+                        markersize=5,
+                        lw=1.2,
+                        capsize=3,
+                        ecolor="0.45",
+                        zorder=2,
+                    )
+            else:
+                if ok.any():
+                    sem_plot = np.where(np.isfinite(sem[ok]), sem[ok], 0.0)
+                    ax.fill_between(
+                        times[ok],
+                        mean[ok] - sem_plot,
+                        mean[ok] + sem_plot,
+                        color=color,
+                        alpha=0.22,
+                        linewidth=0,
+                        zorder=1,
+                    )
+                    ax.plot(
+                        times[ok],
+                        mean[ok],
+                        color=color,
+                        lw=1.5,
+                        marker="o",
+                        markersize=5,
+                        zorder=2,
+                    )
             for t, n in zip(times, n_at_t):
                 if not np.isfinite(t) or int(n) <= 0:
                     continue
@@ -1351,12 +1383,9 @@ def plot_dcciv_baseline_vs_time(data: dict | None, out_dir: Path):
                 )
             ax.set_ylabel(ylabels.get(key, key))
             ax.set_xlabel("Time [min]", labelpad=10)
-            # Tick only observed time points (no dense auto ticks)
             t_ticks = times[np.isfinite(times)]
             ax.set_xticks(t_ticks)
-            ax.set_xticklabels(
-                [f"{t:g}" for t in t_ticks], fontsize=8
-            )
+            ax.set_xticklabels([f"{t:g}" for t in t_ticks], fontsize=8)
             method = st.get("omnibus_method") or "omnibus"
             ax.text(
                 0.02,
@@ -1371,21 +1400,42 @@ def plot_dcciv_baseline_vs_time(data: dict | None, out_dir: Path):
             _style_pub_ax(ax)
         for ax in axes_flat[len(keys) :]:
             ax.set_visible(False)
-
+        if style == "traces":
+            subtitle = (
+                r"dCCIV baseline (per-sample mean-normalised; "
+                r"light = pairs, mean $\pm$ SEM; $n$ per time)"
+            )
+            outfile = "41_dcciv_baseline_vs_time.png"
+        else:
+            subtitle = (
+                r"dCCIV baseline (per-sample mean-normalised; "
+                r"mean $\pm$ SEM band; $n$ per time)"
+            )
+            outfile = "41c_dcciv_baseline_vs_time_band.png"
         fig.suptitle(
-            r"dCCIV baseline (per-sample mean-normalised; "
-            r"mean $\pm$ SEM band; $n$ per time)"
-            "\n"
+            subtitle
+            + "\n"
             r"Omnibus time test + pairwise Wilcoxon/Holm in 41b; "
             r"dashed = 1; Time [min]",
             fontsize=11,
             color="0.15",
         )
-        savefig(fig, out_dir, "41_dcciv_baseline_vs_time.png")
+        savefig(fig, out_dir, outfile)
+
+    with plt.rc_context(
+        {
+            "font.family": "sans-serif",
+            "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
+            "axes.unicode_minus": False,
+        }
+    ):
+        _draw_panels(style="traces")
+        _draw_panels(style="band")
 
     # Stats companion
     lines: list[str] = [
         "dCCIV baseline — repeated-measures stats over Time",
+        "Figures: 41 = individual traces + mean±SEM; 41c = mean±SEM band only.",
         "Normalisation: each sample / its own baseline mean (traces centre on 1).",
         "Omnibus: prefer LMM y ~ C(time) + (1|sample); if random intercept ~0",
         "  (typical after mean-norm) → OLS y ~ C(time) with cluster-robust SE",
@@ -10168,9 +10218,10 @@ def build_figure_catalog(
         },
         {
             "id": "41",
-            "label": "41  dCCIV baseline vs time (mean±SEM + omnibus/Wilcoxon)",
+            "label": "41  dCCIV baseline vs time (traces + SEM band + stats)",
             "outputs": [
                 "41_dcciv_baseline_vs_time.png",
+                "41c_dcciv_baseline_vs_time_band.png",
                 "41b_dcciv_baseline_vs_time_stats.png",
             ],
             "run": (
