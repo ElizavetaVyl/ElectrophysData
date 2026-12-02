@@ -8486,9 +8486,59 @@ def plot_delays_vs_rin_receiver(df: pd.DataFrame, out_dir: Path):
         savefig(fig, out_dir, "28_delays_vs_Rin_receiver.png")
 
 
+def _plot_delay_vs_recv_scatter_row(
+    axes,
+    sub: pd.DataFrame,
+    *,
+    recv_c1: str,
+    recv_c2: str,
+    x_label: str,
+    log_tag: str,
+    vmin: float,
+    max_age: float,
+    mt_val: float,
+):
+    """Fill a 1×2 axes row: onset / peak delay vs one receiver parameter."""
+    on12, on21 = PARAM_DIRS["DelayOnset"]
+    pk12, pk21 = PARAM_DIRS["DelayPeak"]
+    panels = [
+        (on12, on21, PARAM_YLABELS["DelayOnset"]),
+        (pk12, pk21, PARAM_YLABELS["DelayPeak"]),
+    ]
+    for ax, (y12, y21, ylab) in zip(axes, panels):
+        both = directed_delay_vs_recv_param(sub, y12, y21, recv_c1, recv_c2)
+        print(f"  {ylab} vs {log_tag}: n={len(both)}")
+        _scatter_directed_with_missing_rug(
+            ax,
+            both,
+            pd.DataFrame(),
+            vmin=vmin,
+            max_age=max_age,
+            mt_val=mt_val,
+            mark_missing=False,
+            y_label=ylab,
+            x_label=x_label,
+        )
+        if len(both) >= 3:
+            line = _ols_line_xy(
+                both["x"].to_numpy(dtype=float),
+                both["y"].to_numpy(dtype=float),
+            )
+            if line is not None:
+                ax.plot(
+                    line[0],
+                    line[1],
+                    color="0.65",
+                    lw=1.2,
+                    zorder=2,
+                    solid_capstyle="round",
+                )
+
+
 def plot_delays_vs_cm_tau_receiver(df: pd.DataFrame, out_dir: Path):
     """
-    Onset / peak delay vs receiver Cm (scatter only — no bins).
+    Onset / peak delay vs receiver Cm and τ (continuous scatter — no bins).
+    Row 1: Cm; row 2: τ ≈ Rin×Cm/1000. Same style as fig 28 (Rin).
     """
     need = [
         *PARAM_DIRS["DelayOnset"],
@@ -8497,18 +8547,19 @@ def plot_delays_vs_cm_tau_receiver(df: pd.DataFrame, out_dir: Path):
         "Cm_2",
     ]
     if any(c not in df.columns for c in need):
-        print("Skipping delays vs Cm: need delay and Cm columns.")
+        print("Skipping delays vs Cm/τ: need delay and Cm columns.")
         return
     sub = analysis_pool(df)
+    has_tau = "Tau_1" in sub.columns and "Tau_2" in sub.columns
+    if not has_tau:
+        print(
+            "Note: Tau_1/Tau_2 missing — plotting Cm only "
+            "(τ is usually Rin×Cm/1000 from load_and_prepare)."
+        )
     vmin, max_age, mt_val, has_mt = age_limits(sub)
     age_ticks = unique_ages_for_colorbar(sub)
-    on12, on21 = PARAM_DIRS["DelayOnset"]
-    pk12, pk21 = PARAM_DIRS["DelayPeak"]
-    panels = [
-        (on12, on21, PARAM_YLABELS["DelayOnset"]),
-        (pk12, pk21, PARAM_YLABELS["DelayPeak"]),
-    ]
-    print("\nDelays vs Cm_recv:")
+    n_rows = 2 if has_tau else 1
+    print("\nDelays vs Cm_recv / Tau_recv (continuous):")
     with plt.rc_context(
         {
             "font.family": "sans-serif",
@@ -8516,47 +8567,57 @@ def plot_delays_vs_cm_tau_receiver(df: pd.DataFrame, out_dir: Path):
             "axes.unicode_minus": False,
         }
     ):
-        fig, axes = plt.subplots(1, 2, figsize=(10.5, 4.8), constrained_layout=True)
-        for ax, (y12, y21, ylab) in zip(axes, panels):
-            both = directed_delay_vs_recv_param(sub, y12, y21, "Cm_1", "Cm_2")
-            print(f"  {ylab} vs Cm_recv: n={len(both)}")
-            _scatter_directed_with_missing_rug(
-                ax,
-                both,
-                pd.DataFrame(),
+        fig, axes = plt.subplots(
+            n_rows, 2, figsize=(10.5, 4.6 * n_rows), constrained_layout=True
+        )
+        if n_rows == 1:
+            axes = np.array([axes])
+        _plot_delay_vs_recv_scatter_row(
+            axes[0],
+            sub,
+            recv_c1="Cm_1",
+            recv_c2="Cm_2",
+            x_label=r"$C_{m,\mathrm{recv}}$ [pF]",
+            log_tag="Cm_recv",
+            vmin=vmin,
+            max_age=max_age,
+            mt_val=mt_val,
+        )
+        if has_tau:
+            _plot_delay_vs_recv_scatter_row(
+                axes[1],
+                sub,
+                recv_c1="Tau_1",
+                recv_c2="Tau_2",
+                x_label=r"$\tau_{\mathrm{recv}}$ [ms]",
+                log_tag="Tau_recv",
                 vmin=vmin,
                 max_age=max_age,
                 mt_val=mt_val,
-                mark_missing=False,
-                y_label=ylab,
-                x_label=r"$C_{m,\mathrm{recv}}$ [pF]",
             )
-            if len(both) >= 3:
-                line = _ols_line_xy(
-                    both["x"].to_numpy(dtype=float),
-                    both["y"].to_numpy(dtype=float),
-                )
-                if line is not None:
-                    ax.plot(
-                        line[0],
-                        line[1],
-                        color="0.65",
-                        lw=1.2,
-                        zorder=2,
-                        solid_capstyle="round",
-                    )
         cbar = add_age_colorbar(
-            fig, list(axes), vmin=vmin, max_age=max_age, mt_val=mt_val,
-            age_ticks=age_ticks, has_mt=has_mt,
+            fig,
+            list(axes.ravel()),
+            vmin=vmin,
+            max_age=max_age,
+            mt_val=mt_val,
+            age_ticks=age_ticks,
+            has_mt=has_mt,
         )
         cbar.outline.set_linewidth(0.6)
         cbar.ax.tick_params(labelsize=8, length=3, width=0.7)
         cbar.set_label("Age [postnatal days]", fontsize=9)
+        title_x = (
+            r"receiver $C_m$ and $\tau$"
+            if has_tau
+            else r"receiver $C_m$"
+        )
         fig.suptitle(
-            r"Onset / peak delay vs receiver $C_m$"
+            rf"Onset / peak delay vs {title_x}"
             "\n"
             r"$1\!\to\!2$: cell 2; $2\!\to\!1$: cell 1; "
             r"gray line: OLS illustration; "
+            + (r"$\tau\approx R_{in}C_m/1000$; " if has_tau else "")
             + POOL_NOTE,
             fontsize=11,
             color="0.15",
@@ -8568,7 +8629,7 @@ def plot_delays_by_rin_tau_quartiles(df: pd.DataFrame, out_dir: Path):
     """
     Onset / peak delay: mean ± SEM by fixed-width bins of receiver Rin / τ.
     Between-bin statistics: Kruskal–Wallis + Dunn (Bonferroni) brackets.
-    No Spearman. Cm is plotted separately as a continuous scatter (fig 35).
+    No Spearman. Continuous Cm/τ scatters are fig 35.
     """
     need = [
         *PARAM_DIRS["DelayOnset"],
@@ -10067,7 +10128,7 @@ def build_figure_catalog(
         },
         {
             "id": "35",
-            "label": "35  Delays vs Cm_recv (scatter)",
+            "label": "35  Delays vs Cm_recv / τ_recv (scatter)",
             "outputs": ["35_delays_vs_Cm_Tau_receiver.png"],
             "run": lambda: plot_delays_vs_cm_tau_receiver(df, out_dir),
         },
