@@ -16,13 +16,14 @@ Sheet (first version):
 Output:
   <data_folder>/plasticity figures/
 
-Baseline: t ≤ 0. Each post-baseline time is tested vs the pooled baseline
-(all samples × all t≤0) with Shapiro→Welch/Mann–Whitney. Stars use raw p
-by default (--p-adjust none|fdr|holm). Mean ± SEM as line + shaded band.
+Baseline: t ≤ 0. Omnibus time effect first (LMM / cluster-OLS / Kruskal–Wallis);
+only if omnibus p < 0.05 are post-hoc stars drawn (each t>0 vs pooled
+baseline; --p-adjust none|fdr|holm). Mean ± SEM as line + shaded band.
 
 CLI:
   python plot_plasticity.py --folder PATH
   python plot_plasticity.py --folder PATH --sheet "Alternating (young)"
+  python plot_plasticity.py --folder PATH --no-omnibus
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import warnings
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -67,6 +69,9 @@ SHAPIRO_ALPHA = 0.05
 P_ADJUST_METHOD = "none"
 # Draw individual pair traces (thin). Off by default — mean ± SEM band instead.
 SHOW_INDIVIDUAL_TRACES = False
+# Extra gate: only draw post-hoc stars if omnibus time effect is significant.
+USE_OMNIBUS_GATE = True
+OMNIBUS_ALPHA = 0.05
 
 # Direction colours (aligned with general-properties warm→purple palette)
 COLOR_12 = "#D84315"
@@ -600,21 +605,139 @@ def choose_axis_t_max(times: np.ndarray, n_at_t: np.ndarray) -> float:
 
 
 # ---------------------------------------------------------------------------
-# Stats: post times vs pooled baseline
+# Stats: omnibus time effect + post times vs pooled baseline
 # ---------------------------------------------------------------------------
+def omnibus_time_effect(mat: np.ndarray, times: np.ndarray) -> dict:
+    """
+    Overall time effect across observed time levels (within-pair dependence).
+    Prefer LMM (y ~ C(time), random intercept by pair); else cluster-OLS;
+    else Kruskal–Wallis across time bins.
+    """
+    times = np.asarray(times, dtype=float)
+    mat = np.asarray(mat, dtype=float)
+    out: dict = {
+        "omnibus_p": float("nan"),
+        "omnibus_stat": float("nan"),
+        "omnibus_df": None,
+        "omnibus_method": "n/a",
+        "omnibus_note": "",
+        "omnibus_sig": False,
+    }
+    rows: list[dict] = []
+    for s in range(mat.shape[1]):
+        for t_i in range(mat.shape[0]):
+            y = mat[t_i, s]
+            if not (np.isfinite(y) and np.isfinite(times[t_i])):
+                continue
+            rows.append({"y": float(y), "time": float(times[t_i]), "sample": int(s)})
+    if len(rows) < 6:
+        out["omnibus_note"] = "too few observations"
+        return out
+    long_df = pd.DataFrame(rows)
+    n_samp = int(long_df["sample"].nunique())
+    n_time = int(long_df["time"].nunique())
+    if n_samp < 3 or n_time < 2:
+        out["omnibus_note"] = "need ≥3 pairs and ≥2 time levels"
+        return out
+
+    # 1) LMM / cluster-OLS (same spirit as dCCIV baseline plots)
+    try:
+        import statsmodels.formula.api as smf
+
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                full = smf.mixedlm(
+                    "y ~ C(time)", long_df, groups=long_df["sample"]
+                ).fit(reml=False, method="lbfgs")
+                null = smf.mixedlm(
+                    "y ~ 1", long_df, groups=long_df["sample"]
+                ).fit(reml=False, method="lbfgs")
+            cov_re = np.asarray(full.cov_re, dtype=float)
+            re_var = float(np.trace(cov_re)) if cov_re.size else 0.0
+            if np.isfinite(re_var) and re_var > 1e-10:
+                lr = float(max(0.0, 2.0 * (full.llf - null.llf)))
+                df_diff = max(int(n_time - 1), 1)
+                out["omnibus_stat"] = lr
+                out["omnibus_df"] = df_diff
+                out["omnibus_p"] = float(stats.chi2.sf(lr, df_diff))
+                out["omnibus_method"] = "LMM"
+                out["omnibus_note"] = "OK"
+                out["omnibus_sig"] = bool(out["omnibus_p"] < OMNIBUS_ALPHA)
+                return out
+            out["omnibus_note"] = "LMM RE~0; cluster-OLS"
+        except Exception as exc:
+            out["omnibus_note"] = f"LMM unavailable ({exc}); cluster-OLS"
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit = smf.ols("y ~ C(time)", data=long_df).fit(
+                cov_type="cluster",
+                cov_kwds={"groups": long_df["sample"]},
+            )
+        terms = [name for name in fit.params.index if name.startswith("C(time)")]
+        if terms:
+            hyp = " = 0, ".join(terms) + " = 0"
+            ft = fit.f_test(hyp)
+            out["omnibus_stat"] = float(np.asarray(ft.fvalue).ravel()[0])
+            df_num = (
+                int(np.asarray(ft.df_num).ravel()[0])
+                if ft.df_num is not None
+                else len(terms)
+            )
+            out["omnibus_df"] = df_num
+            out["omnibus_p"] = float(np.asarray(ft.pvalue).ravel()[0])
+            out["omnibus_method"] = "cluster-OLS"
+            out["omnibus_note"] = (out["omnibus_note"] + "; OK").strip("; ")
+            out["omnibus_sig"] = bool(out["omnibus_p"] < OMNIBUS_ALPHA)
+            return out
+    except Exception as exc:
+        out["omnibus_note"] = f"parametric omnibus failed ({exc}); Kruskal–Wallis"
+
+    # 2) Fallback: Kruskal–Wallis across time bins
+    groups = []
+    for t in sorted(long_df["time"].unique()):
+        g = long_df.loc[long_df["time"] == t, "y"].to_numpy(dtype=float)
+        g = g[np.isfinite(g)]
+        if len(g) >= 1:
+            groups.append(g)
+    if len(groups) < 2:
+        out["omnibus_note"] = "KW: <2 groups"
+        return out
+    try:
+        h, p = stats.kruskal(*groups)
+        out["omnibus_stat"] = float(h)
+        out["omnibus_df"] = len(groups) - 1
+        out["omnibus_p"] = float(p)
+        out["omnibus_method"] = "Kruskal–Wallis"
+        out["omnibus_note"] = out["omnibus_note"] or "OK"
+        out["omnibus_sig"] = bool(out["omnibus_p"] < OMNIBUS_ALPHA)
+    except Exception as exc:
+        out["omnibus_note"] = f"KW failed: {exc}"
+    return out
+
+
 def post_vs_baseline_stats(
     mat: np.ndarray,
     times: np.ndarray,
     *,
-    adjust: str = P_ADJUST_METHOD,
+    adjust: str | None = None,
+    omnibus_gate: bool | None = None,
 ) -> dict:
     """
-    For each t > 0: compare values at t vs pooled baseline (all t ≤ 0).
-    `adjust`: "none" (raw p for stars), "fdr" (BH), or "holm".
-    Always logs raw / FDR / Holm so you can compare.
+    Extra step (optional): omnibus time effect.
+    Then for each t > 0: compare vs pooled baseline (all t ≤ 0).
+    Stars are drawn only if omnibus is significant (when gate is on).
+    `adjust`: "none" | "fdr" | "holm".
     """
+    if adjust is None:
+        adjust = P_ADJUST_METHOD
+    if omnibus_gate is None:
+        omnibus_gate = USE_OMNIBUS_GATE
     times = np.asarray(times, dtype=float)
     mat = np.asarray(mat, dtype=float)
+    omni = omnibus_time_effect(mat, times)
+
     base_mask = times <= 0
     post_mask = times > 0
     baseline = mat[base_mask, :].ravel()
@@ -648,22 +771,42 @@ def post_vs_baseline_stats(
 
     method = (adjust or "none").lower().strip()
     if method == "fdr":
-        p_star = p_fdr
+        p_star = list(p_fdr)
     elif method == "holm":
-        p_star = p_holm
+        p_star = list(p_holm)
     else:
-        p_star = raw_p
+        p_star = list(raw_p)
         method = "none"
+
+    gate_ok = True
+    if omnibus_gate:
+        # If omnibus could not be computed, do not block stars — note it.
+        if np.isfinite(omni["omnibus_p"]):
+            gate_ok = bool(omni["omnibus_sig"])
+        else:
+            gate_ok = True
+            omni["omnibus_note"] = (omni.get("omnibus_note") or "") + "; gate skipped (no p)"
+
+    # p used for plotting stars (None → no star) when gate fails
+    p_plot: list[float | None]
+    if gate_ok:
+        p_plot = p_star
+    else:
+        p_plot = [None] * len(times)
 
     return {
         "baseline_n": int(len(baseline)),
         "raw_p": raw_p,
-        "p_adj": p_star,
+        "p_adj": p_plot,
+        "p_star_ungated": p_star,
         "p_fdr": p_fdr,
         "p_holm": p_holm,
         "adjust": method,
         "tests": tests,
         "n_post": n_post,
+        "omnibus": omni,
+        "omnibus_gate": bool(omnibus_gate),
+        "omnibus_gate_ok": bool(gate_ok),
     }
 
 
@@ -748,14 +891,23 @@ def _plot_metric_curves(
                 label=label,
             )
 
-        # stats vs pooled baseline
+        # stats: omnibus gate + post vs pooled baseline
         st = post_vs_baseline_stats(mat, times)
+        om = st["omnibus"]
+        gate_txt = (
+            f"omnibus {om['omnibus_method']} {format_p(om['omnibus_p'])}"
+            f"{'*' if om.get('omnibus_sig') else ' ns'}"
+            f" → {'stars ON' if st['omnibus_gate_ok'] else 'stars OFF'}"
+            if st["omnibus_gate"]
+            else "omnibus gate off"
+        )
         print(
-            f"  [{key}] baseline n={st['baseline_n']}; "
-            f"stars={st['adjust']}: "
+            f"  [{key}] {gate_txt}; baseline n={st['baseline_n']}; "
+            f"post ({st['adjust']}): "
             + ", ".join(
                 f"t={times[i]:g} {st['tests'][i]} {format_p(st['raw_p'][i])}"
-                f"→star {format_p(st['p_adj'][i])} {p_to_stars(st['p_adj'][i])}"
+                f"→plot {p_to_stars(st['p_adj'][i])}"
+                f" / ungated {p_to_stars(st['p_star_ungated'][i])}"
                 f" / FDR {format_p(st['p_fdr'][i])}"
                 f" / Holm {format_p(st['p_holm'][i])}"
                 for i in range(len(times))
@@ -786,6 +938,21 @@ def _plot_metric_curves(
         handles.append(
             Line2D([0], [0], color=color, marker="o", lw=1.8, markersize=4.5, label=label)
         )
+
+        # small omnibus note (per curve, stacked)
+        if st["omnibus_gate"] and np.isfinite(om["omnibus_p"]):
+            y_note = 1.48 if dtag in ("12", "ch0") else 1.40
+            ax.text(
+                t_min,
+                y_note,
+                f"{label}: omnibus {format_p(om['omnibus_p'])}"
+                + ("" if om.get("omnibus_sig") else " (no stars)"),
+                ha="left",
+                va="top",
+                fontsize=7,
+                color=color,
+                zorder=6,
+            )
 
     # Fixed preliminary y-range
     ax.set_ylim(0.0, 1.5)
@@ -847,9 +1014,12 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
     sheet = data.get("sheet", DEFAULT_SHEET)
     print(f"\nPlasticity figures (sheet {sheet!r}):")
     print(
-        "Stats: each t>0 vs pooled baseline (all samples × t≤0); "
-        f"Shapiro→Welch or Mann–Whitney; stars = {P_ADJUST_METHOD!r} "
-        "(raw / FDR / Holm all logged)."
+        "Stats: (1) omnibus time effect "
+        f"{'ON' if USE_OMNIBUS_GATE else 'OFF'} — "
+        "LMM / cluster-OLS / Kruskal–Wallis; "
+        "(2) each t>0 vs pooled baseline; "
+        f"stars = {P_ADJUST_METHOD!r} only if omnibus p<"
+        f"{OMNIBUS_ALPHA:g} (when gate on)."
     )
 
     with plt.rc_context(
@@ -878,7 +1048,7 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
                 title
                 + "\n"
                 r"grey = baseline ($t\leq 0$); dashed $t=0$; dotted $y=1$; "
-                r"band = SEM; stars = vs baseline; digits = $n$",
+                r"band = SEM; stars = post-hoc if omnibus sig.; digits = $n$",
                 fontsize=11,
                 color="0.15",
             )
@@ -907,16 +1077,23 @@ def parse_args():
         action="store_true",
         help="Also draw thin individual pair traces",
     )
+    p.add_argument(
+        "--no-omnibus",
+        action="store_true",
+        help="Do not gate post-hoc stars on omnibus time effect",
+    )
     return p.parse_args()
 
 
 def main():
-    global P_ADJUST_METHOD, SHOW_INDIVIDUAL_TRACES
+    global P_ADJUST_METHOD, SHOW_INDIVIDUAL_TRACES, USE_OMNIBUS_GATE
     args = parse_args()
     if args.p_adjust is not None:
         P_ADJUST_METHOD = args.p_adjust
     if args.individuals:
         SHOW_INDIVIDUAL_TRACES = True
+    if args.no_omnibus:
+        USE_OMNIBUS_GATE = False
     folder = ask_data_folder(args.folder)
     excel_path = find_excel(folder)
     out_dir = folder / FIGURES_DIR_NAME
