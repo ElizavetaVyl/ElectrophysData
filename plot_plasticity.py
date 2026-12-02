@@ -1,0 +1,854 @@
+"""
+Plasticity time-course plots from the Alternating sheet(s).
+
+New script (keeps plot_general_properties.py light). Reuses visual helpers
+from plot_style.py.
+
+Excel (same as general plots):
+  General_Properties_FOR_PLOTTING_ONLY.xlsx
+Sheet (first version):
+  Alternating (young)
+    row 0 — merged pair-ID labels spanning each sample block
+    row 1 — repeating metric headers
+    col A  — time [min]
+    further columns — one metric block per pair (already normalised)
+
+Output:
+  <data_folder>/plasticity figures/
+
+Baseline: t ≤ 0. Each post-baseline time is tested vs the pooled baseline
+(all samples × all t≤0) with Shapiro→Welch/Mann–Whitney; Holm across
+post times per curve. Stars on the mean±SEM.
+
+CLI:
+  python plot_plasticity.py --folder PATH
+  python plot_plasticity.py --folder PATH --sheet "Alternating (young)"
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from matplotlib.lines import Line2D
+from scipy import stats
+
+from plot_style import POINT_ALPHA, POINT_SIZE, savefig, sig_bracket, style_pub_ax
+
+# ---------------------------------------------------------------------------
+# Paths / sheet
+# ---------------------------------------------------------------------------
+EXCEL_NAME = "General_Properties_FOR_PLOTTING_ONLY.xlsx"
+EXCEL_NAME_ALIASES = (
+    "General_Properties_FOR_PLOTTING_ONLY.xlsx",
+    "General Properties FOR PLOTTING ONLY.xlsx",
+)
+FIGURES_DIR_NAME = "plasticity figures"
+DEFAULT_SHEET = "Alternating (young)"
+SHEET_ALIASES = (
+    "Alternating (young)",
+    "Alternating(young)",
+    "alternating (young)",
+    "Alternating young",
+)
+
+# Preferred baseline axis starts (minutes); use the earliest with n ≥ 3.
+BASELINE_START_CANDIDATES = (-12.0, -9.0)
+MIN_N_FOR_AXIS_START = 3
+MIN_N_FOR_TEST = 3
+SHAPIRO_ALPHA = 0.05
+
+# Direction colours (aligned with general-properties warm→purple palette)
+COLOR_12 = "#D84315"
+COLOR_21 = "#8E24AA"
+COLOR_MEAN = "0.15"
+COLOR_N = "0.45"
+BASELINE_SPAN = (0.92, 0.92, 0.92, 0.55)
+
+# ---------------------------------------------------------------------------
+# Metric catalogue: (key, header aliases, ylabel, direction tag for colour)
+# direction: "12" | "21" | "ch0" | "ch2"
+# ---------------------------------------------------------------------------
+MetricSpec = tuple[str, tuple[str, ...], str, str]
+
+METRICS: list[MetricSpec] = [
+    ("CC12", ("cc12 norm", "cc12_norm", "cc 12 norm", "cc12"), r"$CC_{12}$ (norm)", "12"),
+    ("CC21", ("cc21 norm", "cc21_norm", "cc 21 norm", "cc21"), r"$CC_{21}$ (norm)", "21"),
+    (
+        "Gj12",
+        ("gj12_ns norm", "gj12_nS norm", "gj12_ns_norm", "gj12 ns norm", "gj12"),
+        r"$G_{j,12}$ (norm)",
+        "12",
+    ),
+    (
+        "Gj21",
+        ("gj21_ns norm", "gj21_nS norm", "gj21_ns_norm", "gj21 ns norm", "gj21"),
+        r"$G_{j,21}$ (norm)",
+        "21",
+    ),
+    (
+        "Rin0",
+        ("rin_ch0_mohm norm", "rin_ch0_ Mohm norm", "rin_ch0_Mohm norm", "rin ch0", "rin_ch0"),
+        r"$R_{in,1}$ (norm)",
+        "ch0",
+    ),
+    (
+        "Rin2",
+        ("rin_ch2_mohm norm", "rin_ch2_ Mohm norm", "rin_ch2_Mohm norm", "rin ch2", "rin_ch2"),
+        r"$R_{in,2}$ (norm)",
+        "ch2",
+    ),
+    (
+        "Vm0",
+        (
+            "v_rest_mv_ch0 norm",
+            "v_rest_m V_ch0 norm",
+            "v_rest_mV_ch0 norm",
+            "v_rest_ch0",
+            "vm_ch0",
+        ),
+        r"$E_{m,1}$ (norm)",
+        "ch0",
+    ),
+    (
+        "Vm2",
+        (
+            "v_rest_mv_ch2 norm",
+            "v_rest_m V_ch2 norm",
+            "v_rest_mV_ch2 norm",
+            "v_rest_ch2",
+            "vm_ch2",
+        ),
+        r"$E_{m,2}$ (norm)",
+        "ch2",
+    ),
+    (
+        "Spike12",
+        ("amp_spike_mv_norm_12", "amp_spike_mV_norm_12", "amp spike norm 12"),
+        r"spike amp$_{12}$ (norm)",
+        "12",
+    ),
+    (
+        "Spikelet12",
+        ("amp_spikelet_mv_norm_12", "amp_spikelet_mV_norm_12", "amp spikelet norm 12"),
+        r"spikelet amp$_{12}$ (norm)",
+        "12",
+    ),
+    (
+        "Ratio12",
+        ("amp_ratio_norm_12", "amp ratio norm 12"),
+        r"$CC_{a,12}$ (norm)",
+        "12",
+    ),
+    (
+        "Onset12",
+        ("delay_onset_ms_norm_12", "delay onset ms norm 12"),
+        r"onset delay$_{12}$ (norm)",
+        "12",
+    ),
+    (
+        "Peak12",
+        ("delay_peak_ms_norm_12", "delay peak ms norm 12"),
+        r"peak delay$_{12}$ (norm)",
+        "12",
+    ),
+    (
+        "Spike21",
+        ("amp_spike_mv_norm_21", "amp_spike_mV_norm_21", "amp spike norm 21"),
+        r"spike amp$_{21}$ (norm)",
+        "21",
+    ),
+    (
+        "Spikelet21",
+        ("amp_spikelet_mv_norm_21", "amp_spikelet_mV_norm_21", "amp spikelet norm 21"),
+        r"spikelet amp$_{21}$ (norm)",
+        "21",
+    ),
+    (
+        "Ratio21",
+        ("amp_ratio_norm_21", "amp ratio norm 21"),
+        r"$CC_{a,21}$ (norm)",
+        "21",
+    ),
+    (
+        "Onset21",
+        ("delay_onset_ms_norm_21", "delay onset ms norm 21"),
+        r"onset delay$_{21}$ (norm)",
+        "21",
+    ),
+    (
+        "Peak21",
+        ("delay_peak_ms_norm_21", "delay peak ms norm 21"),
+        r"peak delay$_{21}$ (norm)",
+        "21",
+    ),
+]
+
+DIR_COLOR = {
+    "12": COLOR_12,
+    "21": COLOR_21,
+    "ch0": COLOR_12,
+    "ch2": COLOR_21,
+}
+DIR_LABEL = {
+    "12": r"$1\!\to\!2$",
+    "21": r"$2\!\to\!1$",
+    "ch0": "cell 1",
+    "ch2": "cell 2",
+}
+
+# Figure layouts: list of (outfile, title, list of panel groups)
+# Each panel group = list of metric keys drawn together on one axes
+FIGURE_LAYOUTS: list[tuple[str, str, list[list[str]]]] = [
+    (
+        "01_CC_Gj_vs_time.png",
+        r"Coupling vs time (Alternating)",
+        [["CC12", "CC21"], ["Gj12", "Gj21"]],
+    ),
+    (
+        "02_Rin_Em_vs_time.png",
+        r"$R_{in}$ / $E_m$ vs time (Alternating)",
+        [["Rin0", "Rin2"], ["Vm0", "Vm2"]],
+    ),
+    (
+        "03_spike_spikelet_amp_vs_time.png",
+        r"Spike / spikelet amplitude vs time (Alternating)",
+        [["Spike12", "Spike21"], ["Spikelet12", "Spikelet21"]],
+    ),
+    (
+        "04_amp_ratio_vs_time.png",
+        r"$CC_a$ (amp. ratio) vs time (Alternating)",
+        [["Ratio12", "Ratio21"]],
+    ),
+    (
+        "05_delays_vs_time.png",
+        r"Onset / peak delay vs time (Alternating)",
+        [["Onset12", "Onset21"], ["Peak12", "Peak21"]],
+    ),
+]
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+def _norm_header(h) -> str:
+    s = str(h).strip().lower().replace("–", "-").replace("—", "-")
+    s = re.sub(r"\s+", " ", s)
+    return s
+
+
+def _header_matches(h: str, aliases: tuple[str, ...]) -> bool:
+    nh = _norm_header(h)
+    nh_cmp = nh.replace(" ", "").replace("_", "")
+    for a in aliases:
+        aa = _norm_header(a)
+        if nh == aa or nh_cmp == aa.replace(" ", "").replace("_", ""):
+            return True
+        if aa in nh or nh in aa:
+            return True
+    return False
+
+
+def _excel_sheet_names(path: Path) -> list[str]:
+    with pd.ExcelFile(path) as xl:
+        return list(xl.sheet_names)
+
+
+def resolve_sheet_name(path: Path, preferred: tuple[str, ...] | list[str]) -> str | None:
+    names = _excel_sheet_names(path)
+    lower = {n.lower().strip(): n for n in names}
+    for pref in preferred:
+        key = pref.lower().strip()
+        if key in lower:
+            return lower[key]
+    # fuzzy: contains "alternating" and "young"
+    for n in names:
+        nl = n.lower()
+        if "alternating" in nl and "young" in nl:
+            return n
+    return None
+
+
+def ask_data_folder(cli_folder: str | None = None) -> Path:
+    if cli_folder:
+        raw = cli_folder
+    else:
+        print("Enter the folder that contains the Excel file:")
+        print(f"  (expected file name: {EXCEL_NAME})")
+        raw = input("> ").strip().strip('"').strip("'")
+    if not raw:
+        print("No folder given. Exit.")
+        sys.exit(1)
+    folder = Path(raw).expanduser()
+    if not folder.is_dir():
+        print(f"Folder not found: {folder}")
+        sys.exit(1)
+    return folder
+
+
+def find_excel(folder: Path) -> Path:
+    preferred = folder / EXCEL_NAME
+    if preferred.is_file():
+        return preferred
+    for alias in EXCEL_NAME_ALIASES:
+        alt = folder / alias
+        if alt.is_file():
+            print(f"Using Excel: {alt.name}")
+            return alt
+    candidates = sorted(p for p in folder.glob("*.xlsx") if not p.name.startswith("~$"))
+    plotting = [p for p in candidates if "plotting" in p.name.lower().replace(" ", "_")]
+    if len(plotting) == 1:
+        print(f"Using Excel: {plotting[0].name}")
+        return plotting[0]
+    print(f"Excel not found: {preferred}")
+    if candidates:
+        print("xlsx files in folder:")
+        for p in candidates:
+            print(f"  - {p.name}")
+    sys.exit(1)
+
+
+def format_p(p: float | None) -> str:
+    if p is None or not np.isfinite(p):
+        return "n/a"
+    if p < 0.001:
+        return "p<0.001"
+    return f"p={p:.3f}"
+
+
+def p_to_stars(p: float | None) -> str:
+    if p is None or not np.isfinite(p):
+        return "ns"
+    if p < 0.001:
+        return "***"
+    if p < 0.01:
+        return "**"
+    if p < 0.05:
+        return "*"
+    return "ns"
+
+
+def _holm_adjust(pvals: list[float | None]) -> list[float | None]:
+    indexed = [(i, p) for i, p in enumerate(pvals) if p is not None and np.isfinite(p)]
+    out: list[float | None] = [None] * len(pvals)
+    if not indexed:
+        return out
+    indexed.sort(key=lambda t: t[1])
+    m = len(indexed)
+    adj_running = 0.0
+    for rank, (i, p) in enumerate(indexed):
+        adj = (m - rank) * float(p)
+        adj_running = max(adj_running, adj)
+        out[i] = float(min(1.0, adj_running))
+    return out
+
+
+def shapiro_ok(x: np.ndarray) -> tuple[bool, float | None]:
+    x = np.asarray(x, dtype=float)
+    x = x[np.isfinite(x)]
+    if len(x) < 3:
+        return False, None
+    if len(x) > 5000:
+        rng = np.random.default_rng(0)
+        x = rng.choice(x, size=5000, replace=False)
+    try:
+        _w, p = stats.shapiro(x)
+        return bool(p > SHAPIRO_ALPHA), float(p)
+    except Exception:
+        return False, None
+
+
+def compare_to_baseline(post: np.ndarray, baseline: np.ndarray) -> dict:
+    """Welch if both normal, else Mann–Whitney (unpaired)."""
+    a = np.asarray(post, dtype=float)
+    b = np.asarray(baseline, dtype=float)
+    a = a[np.isfinite(a)]
+    b = b[np.isfinite(b)]
+    out = {
+        "n_post": int(len(a)),
+        "n_base": int(len(b)),
+        "p": float("nan"),
+        "test": "n/a",
+    }
+    if len(a) < 2 or len(b) < 2:
+        return out
+    na, _ = shapiro_ok(a)
+    nb, _ = shapiro_ok(b)
+    if na and nb and len(a) >= 2 and len(b) >= 2:
+        _stat, p = stats.ttest_ind(a, b, equal_var=False, nan_policy="omit")
+        out["test"] = "Welch t-test"
+        out["p"] = float(p)
+    else:
+        _stat, p = stats.mannwhitneyu(a, b, alternative="two-sided")
+        out["test"] = "Mann–Whitney U"
+        out["p"] = float(p)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Load Alternating sheet
+# ---------------------------------------------------------------------------
+def load_alternating_sheet(excel_path: Path, sheet_name: str | None = None) -> dict | None:
+    """
+    Returns:
+      times: (n_t,)
+      metrics: {key: (n_t, n_pairs) float}
+      ylabels: {key: str}
+      directions: {key: "12"|"21"|"ch0"|"ch2"}
+      pair_ids: list[str] length n_pairs
+      sheet: str
+    """
+    preferred = SHEET_ALIASES if sheet_name is None else (sheet_name,)
+    sheet = resolve_sheet_name(excel_path, preferred)
+    if sheet is None:
+        print(
+            f"Plasticity sheet not found "
+            f"(wanted {preferred!r}; available: {_excel_sheet_names(excel_path)})."
+        )
+        return None
+    print(f"Plasticity sheet: {sheet!r}")
+    raw = pd.read_excel(excel_path, sheet_name=sheet, header=None)
+    if raw.shape[0] < 3 or raw.shape[1] < 3:
+        print("Plasticity sheet too small; skipping.")
+        return None
+
+    pair_row = raw.iloc[0].tolist()
+    header_row = [
+        (str(v).strip() if pd.notna(v) else f"col{j}")
+        for j, v in enumerate(raw.iloc[1].tolist())
+    ]
+    body = raw.iloc[2:].copy()
+
+    # Time column: first header matching "time"
+    time_col = 0
+    for j, h in enumerate(header_row):
+        if "time" in _norm_header(h):
+            time_col = j
+            break
+    times_all = pd.to_numeric(body.iloc[:, time_col], errors="coerce").to_numpy(dtype=float)
+    row_ok = np.isfinite(times_all)
+    if int(row_ok.sum()) < 2:
+        print("Plasticity: fewer than 2 finite times; skipping.")
+        return None
+    times = times_all[row_ok]
+
+    # Forward-fill pair IDs across merged cells
+    pair_ids_by_col: list[str | None] = []
+    last = None
+    for j, v in enumerate(pair_row):
+        if j == time_col:
+            pair_ids_by_col.append(None)
+            continue
+        if pd.notna(v) and str(v).strip() and not str(v).strip().lower().startswith("unnamed"):
+            last = str(v).strip()
+        pair_ids_by_col.append(last)
+
+    # Locate sample blocks: columns where header matches CC12 (block starts)
+    block_starts = [
+        j
+        for j, h in enumerate(header_row)
+        if j != time_col and _header_matches(h, METRICS[0][1])
+    ]
+    if not block_starts:
+        # fallback: treat each contiguous run of matched metric cols as one block
+        print("Plasticity: no CC12 block starts found; trying flat column match.")
+        block_starts = []
+
+    # Unique ordered pair list from block starts (or from pair_ids)
+    if block_starts:
+        pair_ids = []
+        for j in block_starts:
+            pid = pair_ids_by_col[j] if j < len(pair_ids_by_col) else None
+            pair_ids.append(pid or f"pair{len(pair_ids)+1}")
+    else:
+        # one synthetic block spanning all metric columns
+        block_starts = [time_col + 1]
+        pair_ids = ["all"]
+
+    n_pairs = len(block_starts)
+    # Block width: distance to next start (or end)
+    block_ends = []
+    for i, s in enumerate(block_starts):
+        if i + 1 < len(block_starts):
+            block_ends.append(block_starts[i + 1])
+        else:
+            block_ends.append(len(header_row))
+
+    metrics: dict[str, np.ndarray] = {}
+    ylabels: dict[str, str] = {}
+    directions: dict[str, str] = {}
+
+    for key, aliases, ylab, direction in METRICS:
+        cols = []
+        for s, e in zip(block_starts, block_ends):
+            found = None
+            for j in range(s, e):
+                if j == time_col:
+                    continue
+                if _header_matches(header_row[j], aliases):
+                    found = j
+                    break
+            if found is None:
+                cols.append(np.full(int(row_ok.sum()), np.nan))
+            else:
+                vals = pd.to_numeric(body.iloc[:, found], errors="coerce").to_numpy(
+                    dtype=float
+                )
+                cols.append(vals[row_ok])
+        if all(np.all(~np.isfinite(c)) for c in cols):
+            continue
+        metrics[key] = np.column_stack(cols)
+        ylabels[key] = ylab
+        directions[key] = direction
+
+    if not metrics:
+        print(
+            "Plasticity: no metrics matched "
+            f"(header sample: {header_row[:15]}); skipping."
+        )
+        return None
+
+    print(
+        f"Plasticity: n_time={len(times)}, n_pairs={n_pairs}, "
+        f"metrics={', '.join(metrics.keys())}"
+    )
+    return {
+        "times": times,
+        "metrics": metrics,
+        "ylabels": ylabels,
+        "directions": directions,
+        "pair_ids": pair_ids,
+        "sheet": sheet,
+        "n_pairs": n_pairs,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Axis start / n(t)
+# ---------------------------------------------------------------------------
+def _n_at_times(mat: np.ndarray) -> np.ndarray:
+    """n finite samples at each time (max across columns of a stacked set)."""
+    mat = np.asarray(mat, dtype=float)
+    if mat.ndim == 1:
+        return np.array([int(np.isfinite(mat).sum())])
+    return np.sum(np.isfinite(mat), axis=1).astype(int)
+
+
+def choose_axis_t_min(times: np.ndarray, n_at_t: np.ndarray) -> float:
+    """
+    Prefer -12, then -9, if that time exists with n ≥ 3; else earliest t with n≥3;
+    else min(times).
+    """
+    times = np.asarray(times, dtype=float)
+    n_at_t = np.asarray(n_at_t, dtype=int)
+    for cand in BASELINE_START_CANDIDATES:
+        hit = np.where(np.isclose(times, cand, atol=0.05))[0]
+        if len(hit) and int(n_at_t[hit[0]]) >= MIN_N_FOR_AXIS_START:
+            return float(cand)
+    ok = np.where(n_at_t >= MIN_N_FOR_AXIS_START)[0]
+    if len(ok):
+        return float(np.min(times[ok]))
+    return float(np.nanmin(times))
+
+
+# ---------------------------------------------------------------------------
+# Stats: post times vs pooled baseline
+# ---------------------------------------------------------------------------
+def post_vs_baseline_stats(mat: np.ndarray, times: np.ndarray) -> dict:
+    """
+    For each t > 0: compare values at t vs pooled baseline (all t ≤ 0).
+    Holm across post times. Returns lists aligned with times.
+    """
+    times = np.asarray(times, dtype=float)
+    mat = np.asarray(mat, dtype=float)
+    base_mask = times <= 0
+    post_mask = times > 0
+    baseline = mat[base_mask, :].ravel()
+    baseline = baseline[np.isfinite(baseline)]
+
+    raw_p: list[float | None] = [None] * len(times)
+    tests: list[str] = ["n/a"] * len(times)
+    n_post: list[int] = [0] * len(times)
+    for i, t in enumerate(times):
+        if not post_mask[i]:
+            continue
+        post = mat[i, :]
+        post = post[np.isfinite(post)]
+        n_post[i] = int(len(post))
+        if len(post) < 2 or len(baseline) < 2:
+            continue
+        res = compare_to_baseline(post, baseline)
+        tests[i] = res["test"]
+        raw_p[i] = res["p"] if np.isfinite(res["p"]) else None
+
+    # Holm only over post times that were tested
+    post_idx = [i for i, t in enumerate(times) if post_mask[i]]
+    post_p = [raw_p[i] for i in post_idx]
+    adj_post = _holm_adjust(post_p)
+    p_adj: list[float | None] = [None] * len(times)
+    for k, i in enumerate(post_idx):
+        p_adj[i] = adj_post[k]
+
+    return {
+        "baseline_n": int(len(baseline)),
+        "raw_p": raw_p,
+        "p_adj": p_adj,
+        "tests": tests,
+        "n_post": n_post,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Plotting
+# ---------------------------------------------------------------------------
+def _plot_metric_curves(
+    ax,
+    times: np.ndarray,
+    keys: list[str],
+    data: dict,
+    *,
+    show_n: bool = True,
+):
+    metrics: dict[str, np.ndarray] = data["metrics"]
+    ylabels: dict[str, str] = data["ylabels"]
+    directions: dict[str, str] = data["directions"]
+
+    present = [k for k in keys if k in metrics]
+    if not present:
+        ax.set_visible(False)
+        return
+
+    # Combined n for axis start / n-line: max n across curves at each time
+    n_stack = np.vstack([_n_at_times(metrics[k]) for k in present])
+    n_at_t = np.max(n_stack, axis=0)
+    t_min = choose_axis_t_min(times, n_at_t)
+    t_max = float(np.nanmax(times))
+
+    # Baseline shading + guides
+    ax.axvspan(t_min, 0.0, color=BASELINE_SPAN, zorder=0)
+    ax.axvline(0.0, color="0.35", lw=1.0, ls="--", zorder=1)
+    ax.axhline(1.0, color="0.35", lw=1.0, ls=":", zorder=1)
+
+    y_all = []
+    handles = []
+    for key in present:
+        mat = metrics[key]
+        dtag = directions.get(key, "12")
+        color = DIR_COLOR.get(dtag, COLOR_12)
+        label = DIR_LABEL.get(dtag, key)
+        # individual traces
+        for s in range(mat.shape[1]):
+            y = mat[:, s]
+            ok = np.isfinite(y) & np.isfinite(times)
+            if int(ok.sum()) < 2:
+                continue
+            ax.plot(
+                times[ok],
+                y[ok],
+                color=color,
+                alpha=0.18,
+                lw=0.7,
+                zorder=2,
+            )
+        # mean ± SEM
+        mean = np.nanmean(mat, axis=1)
+        with np.errstate(invalid="ignore"):
+            sem = stats.sem(mat, axis=1, nan_policy="omit")
+        sem = np.asarray(sem, dtype=float)
+        okm = np.isfinite(mean)
+        ax.errorbar(
+            times[okm],
+            mean[okm],
+            yerr=np.where(np.isfinite(sem[okm]), sem[okm], 0.0),
+            fmt="o-",
+            color=color,
+            ecolor=color,
+            markersize=5,
+            lw=1.5,
+            capsize=2.5,
+            elinewidth=1.0,
+            zorder=3,
+            label=label,
+        )
+        y_all.append(mean[okm])
+        if np.any(np.isfinite(sem[okm])):
+            y_all.append(mean[okm] - sem[okm])
+            y_all.append(mean[okm] + sem[okm])
+
+        # stats vs pooled baseline
+        st = post_vs_baseline_stats(mat, times)
+        print(
+            f"  [{key}] baseline n={st['baseline_n']}; "
+            f"post tests (Holm): "
+            + ", ".join(
+                f"t={times[i]:g} {st['tests'][i]} {format_p(st['raw_p'][i])}"
+                f"→adj {format_p(st['p_adj'][i])} {p_to_stars(st['p_adj'][i])}"
+                for i in range(len(times))
+                if times[i] > 0 and st["raw_p"][i] is not None
+            )
+        )
+        # stars slightly above mean
+        if okm.any():
+            y_span_local = float(np.nanmax(mean[okm]) - np.nanmin(mean[okm]))
+            y_span_local = max(y_span_local, 0.05)
+        else:
+            y_span_local = 0.05
+        # offset stars per curve so 12/21 don't overlap
+        star_off = 0.06 * y_span_local if dtag in ("12", "ch0") else 0.14 * y_span_local
+        for i, t in enumerate(times):
+            if t <= 0:
+                continue
+            stars = p_to_stars(st["p_adj"][i])
+            if stars == "ns" or not np.isfinite(mean[i]):
+                continue
+            ax.text(
+                t,
+                mean[i] + star_off,
+                stars,
+                ha="center",
+                va="bottom",
+                fontsize=8,
+                color=color,
+                zorder=4,
+            )
+
+        handles.append(
+            Line2D([0], [0], color=color, marker="o", lw=1.5, markersize=5, label=label)
+        )
+
+    # y limits
+    if y_all:
+        yy = np.concatenate([np.asarray(a, dtype=float).ravel() for a in y_all])
+        yy = yy[np.isfinite(yy)]
+        if len(yy):
+            lo, hi = float(np.min(yy)), float(np.max(yy))
+            span = max(hi - lo, 0.05)
+            ax.set_ylim(lo - 0.15 * span, hi + 0.35 * span)
+
+    ax.set_xlim(t_min - 0.3, t_max + 0.3)
+    # ticks only at observed times within view
+    tick_t = times[(times >= t_min - 1e-9) & (times <= t_max + 1e-9)]
+    ax.set_xticks(tick_t)
+    ax.set_xticklabels([f"{t:g}" for t in tick_t], fontsize=8)
+    ax.set_xlabel("Time [min]")
+    family = {
+        "CC12": r"$CC$ (norm)",
+        "CC21": r"$CC$ (norm)",
+        "Gj12": r"$G_j$ (norm)",
+        "Gj21": r"$G_j$ (norm)",
+        "Rin0": r"$R_{in}$ (norm)",
+        "Rin2": r"$R_{in}$ (norm)",
+        "Vm0": r"$E_m$ (norm)",
+        "Vm2": r"$E_m$ (norm)",
+        "Spike12": r"spike amp (norm)",
+        "Spike21": r"spike amp (norm)",
+        "Spikelet12": r"spikelet amp (norm)",
+        "Spikelet21": r"spikelet amp (norm)",
+        "Ratio12": r"$CC_a$ (norm)",
+        "Ratio21": r"$CC_a$ (norm)",
+        "Onset12": r"onset delay (norm)",
+        "Onset21": r"onset delay (norm)",
+        "Peak12": r"peak delay (norm)",
+        "Peak21": r"peak delay (norm)",
+    }
+    if len(present) == 1:
+        ax.set_ylabel(ylabels[present[0]])
+    else:
+        ax.set_ylabel(family.get(present[0], "normalised value"))
+
+    ax.legend(handles=handles, frameon=False, fontsize=8, loc="best")
+    style_pub_ax(ax)
+
+    if show_n:
+        axn = ax.twinx()
+        axn.plot(times, n_at_t, color=COLOR_N, lw=1.0, ls="--", marker=".", markersize=4)
+        axn.set_ylabel(r"$n$", color=COLOR_N, fontsize=9)
+        axn.tick_params(axis="y", labelsize=8, colors=COLOR_N)
+        axn.spines["top"].set_visible(False)
+        axn.spines["right"].set_color(COLOR_N)
+        ymax = max(int(np.max(n_at_t)), 1)
+        axn.set_ylim(0, ymax * 1.35)
+
+
+def plot_plasticity_figures(data: dict, out_dir: Path):
+    times = np.asarray(data["times"], dtype=float)
+    sheet = data.get("sheet", DEFAULT_SHEET)
+    print(f"\nPlasticity figures (sheet {sheet!r}):")
+    print(
+        "Stats: each t>0 vs pooled baseline (all samples × t≤0); "
+        "Shapiro→Welch or Mann–Whitney; Holm across post times per curve."
+    )
+    print(
+        "Alternatives (not plotted): paired Wilcoxon of (post − sample baseline mean); "
+        "one-sample test vs 1.0."
+    )
+
+    with plt.rc_context(
+        {
+            "font.family": "sans-serif",
+            "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
+            "axes.unicode_minus": False,
+        }
+    ):
+        for outfile, title, panels in FIGURE_LAYOUTS:
+            # skip figure if none of its metrics exist
+            keys_needed = [k for group in panels for k in group]
+            if not any(k in data["metrics"] for k in keys_needed):
+                print(f"  skip {outfile}: metrics missing")
+                continue
+            n_panels = len(panels)
+            fig_w = 5.2 * n_panels + 0.8
+            fig, axes = plt.subplots(
+                1, n_panels, figsize=(fig_w, 4.6), constrained_layout=True
+            )
+            if n_panels == 1:
+                axes = [axes]
+            for ax, group in zip(axes, panels):
+                _plot_metric_curves(ax, times, group, data, show_n=True)
+            fig.suptitle(
+                title
+                + "\n"
+                r"grey = baseline ($t\leq 0$); dashed $t=0$; dotted $y=1$; "
+                r"thin = pairs; stars = vs baseline (Holm); dashed grey = $n$",
+                fontsize=11,
+                color="0.15",
+            )
+            savefig(fig, out_dir, outfile)
+
+
+# ---------------------------------------------------------------------------
+# CLI / main
+# ---------------------------------------------------------------------------
+def parse_args():
+    p = argparse.ArgumentParser(description="Plasticity (Alternating) time-course plots")
+    p.add_argument("--folder", default=None, help="Folder with the Excel file")
+    p.add_argument(
+        "--sheet",
+        default=None,
+        help=f'Sheet name (default: "{DEFAULT_SHEET}")',
+    )
+    return p.parse_args()
+
+
+def main():
+    args = parse_args()
+    folder = ask_data_folder(args.folder)
+    excel_path = find_excel(folder)
+    out_dir = folder / FIGURES_DIR_NAME
+    out_dir.mkdir(parents=True, exist_ok=True)
+    print(f"Reading: {excel_path}")
+    data = load_alternating_sheet(excel_path, sheet_name=args.sheet)
+    if data is None:
+        print("No plasticity data loaded — nothing to plot.")
+        sys.exit(1)
+    plot_plasticity_figures(data, out_dir)
+    print("\nDone. Figures are in:", out_dir)
+
+
+if __name__ == "__main__":
+    main()
