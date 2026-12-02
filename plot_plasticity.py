@@ -17,8 +17,8 @@ Output:
   <data_folder>/plasticity figures/
 
 Baseline: t ≤ 0. Each post-baseline time is tested vs the pooled baseline
-(all samples × all t≤0) with Shapiro→Welch/Mann–Whitney; BH-FDR across
-post times per curve (stars). Holm logged for reference.
+(all samples × all t≤0) with Shapiro→Welch/Mann–Whitney. Stars use raw p
+by default (--p-adjust none|fdr|holm). Mean ± SEM as line + shaded band.
 
 CLI:
   python plot_plasticity.py --folder PATH
@@ -62,6 +62,11 @@ BASELINE_START_CANDIDATES = (-12.0, -9.0)
 MIN_N_FOR_AXIS_START = 3
 MIN_N_FOR_TEST = 3
 SHAPIRO_ALPHA = 0.05
+# Multiple-testing for stars on the plot: "none" | "fdr" | "holm"
+# Default "none" for exploratory plasticity figures (raw p); FDR/Holm still logged.
+P_ADJUST_METHOD = "none"
+# Draw individual pair traces (thin). Off by default — mean ± SEM band instead.
+SHOW_INDIVIDUAL_TRACES = False
 
 # Direction colours (aligned with general-properties warm→purple palette)
 COLOR_12 = "#D84315"
@@ -597,11 +602,16 @@ def choose_axis_t_max(times: np.ndarray, n_at_t: np.ndarray) -> float:
 # ---------------------------------------------------------------------------
 # Stats: post times vs pooled baseline
 # ---------------------------------------------------------------------------
-def post_vs_baseline_stats(mat: np.ndarray, times: np.ndarray) -> dict:
+def post_vs_baseline_stats(
+    mat: np.ndarray,
+    times: np.ndarray,
+    *,
+    adjust: str = P_ADJUST_METHOD,
+) -> dict:
     """
     For each t > 0: compare values at t vs pooled baseline (all t ≤ 0).
-    Stars use BH-FDR across tested post times (less harsh than Holm when many times).
-    Holm is still reported in the console for reference.
+    `adjust`: "none" (raw p for stars), "fdr" (BH), or "holm".
+    Always logs raw / FDR / Holm so you can compare.
     """
     times = np.asarray(times, dtype=float)
     mat = np.asarray(mat, dtype=float)
@@ -630,17 +640,28 @@ def post_vs_baseline_stats(mat: np.ndarray, times: np.ndarray) -> dict:
     post_p = [raw_p[i] for i in post_idx]
     adj_fdr = _bh_fdr_adjust(post_p)
     adj_holm = _holm_adjust(post_p)
-    p_adj: list[float | None] = [None] * len(times)
+    p_fdr: list[float | None] = [None] * len(times)
     p_holm: list[float | None] = [None] * len(times)
     for k, i in enumerate(post_idx):
-        p_adj[i] = adj_fdr[k]
+        p_fdr[i] = adj_fdr[k]
         p_holm[i] = adj_holm[k]
+
+    method = (adjust or "none").lower().strip()
+    if method == "fdr":
+        p_star = p_fdr
+    elif method == "holm":
+        p_star = p_holm
+    else:
+        p_star = raw_p
+        method = "none"
 
     return {
         "baseline_n": int(len(baseline)),
         "raw_p": raw_p,
-        "p_adj": p_adj,
+        "p_adj": p_star,
+        "p_fdr": p_fdr,
         "p_holm": p_holm,
+        "adjust": method,
         "tests": tests,
         "n_post": n_post,
     }
@@ -683,51 +704,59 @@ def _plot_metric_curves(
         dtag = directions.get(key, "12")
         color = DIR_COLOR.get(dtag, COLOR_12)
         label = DIR_LABEL.get(dtag, key)
-        # individual traces
-        for s in range(mat.shape[1]):
-            y = mat[:, s]
-            ok = np.isfinite(y) & np.isfinite(times)
-            if int(ok.sum()) < 2:
-                continue
-            ax.plot(
-                times[ok],
-                y[ok],
-                color=color,
-                alpha=0.18,
-                lw=0.7,
-                zorder=2,
-            )
-        # mean ± SEM
+        # optional individual traces
+        if SHOW_INDIVIDUAL_TRACES:
+            for s in range(mat.shape[1]):
+                y = mat[:, s]
+                ok = np.isfinite(y) & np.isfinite(times)
+                if int(ok.sum()) < 2:
+                    continue
+                ax.plot(
+                    times[ok],
+                    y[ok],
+                    color=color,
+                    alpha=0.18,
+                    lw=0.7,
+                    zorder=2,
+                )
+        # mean ± SEM as line + shaded band
         mean = np.nanmean(mat, axis=1)
         with np.errstate(invalid="ignore"):
             sem = stats.sem(mat, axis=1, nan_policy="omit")
         sem = np.asarray(sem, dtype=float)
         # only draw within x-window
         in_x = (times >= t_min - 1e-9) & (times <= t_max + 1e-9)
-        okm = np.isfinite(mean) & in_x
-        ax.errorbar(
-            times[okm],
-            mean[okm],
-            yerr=np.where(np.isfinite(sem[okm]), sem[okm], 0.0),
-            fmt="o-",
-            color=color,
-            ecolor=color,
-            markersize=5,
-            lw=1.5,
-            capsize=2.5,
-            elinewidth=1.0,
-            zorder=3,
-            label=label,
-        )
+        okm = np.isfinite(mean) & np.isfinite(sem) & in_x
+        if okm.any():
+            ax.fill_between(
+                times[okm],
+                mean[okm] - sem[okm],
+                mean[okm] + sem[okm],
+                color=color,
+                alpha=0.22,
+                linewidth=0,
+                zorder=2,
+            )
+            ax.plot(
+                times[okm],
+                mean[okm],
+                color=color,
+                lw=1.8,
+                marker="o",
+                markersize=4.5,
+                zorder=3,
+                label=label,
+            )
 
         # stats vs pooled baseline
         st = post_vs_baseline_stats(mat, times)
         print(
             f"  [{key}] baseline n={st['baseline_n']}; "
-            f"post tests (FDR on plot / Holm in log): "
+            f"stars={st['adjust']}: "
             + ", ".join(
                 f"t={times[i]:g} {st['tests'][i]} {format_p(st['raw_p'][i])}"
-                f"→FDR {format_p(st['p_adj'][i])} {p_to_stars(st['p_adj'][i])}"
+                f"→star {format_p(st['p_adj'][i])} {p_to_stars(st['p_adj'][i])}"
+                f" / FDR {format_p(st['p_fdr'][i])}"
                 f" / Holm {format_p(st['p_holm'][i])}"
                 for i in range(len(times))
                 if times[i] > 0 and st["raw_p"][i] is not None
@@ -755,7 +784,7 @@ def _plot_metric_curves(
             )
 
         handles.append(
-            Line2D([0], [0], color=color, marker="o", lw=1.5, markersize=5, label=label)
+            Line2D([0], [0], color=color, marker="o", lw=1.8, markersize=4.5, label=label)
         )
 
     # Fixed preliminary y-range
@@ -819,8 +848,8 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
     print(f"\nPlasticity figures (sheet {sheet!r}):")
     print(
         "Stats: each t>0 vs pooled baseline (all samples × t≤0); "
-        "Shapiro→Welch or Mann–Whitney; stars = BH-FDR across post times "
-        "(Holm also logged — with m times the strictest threshold ≈ 0.05/m)."
+        f"Shapiro→Welch or Mann–Whitney; stars = {P_ADJUST_METHOD!r} "
+        "(raw / FDR / Holm all logged)."
     )
 
     with plt.rc_context(
@@ -849,7 +878,7 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
                 title
                 + "\n"
                 r"grey = baseline ($t\leq 0$); dashed $t=0$; dotted $y=1$; "
-                r"thin = pairs; stars = vs baseline (BH-FDR); digits = $n$",
+                r"band = SEM; stars = vs baseline; digits = $n$",
                 fontsize=11,
                 color="0.15",
             )
@@ -867,11 +896,27 @@ def parse_args():
         default=None,
         help=f'Sheet name (default: "{DEFAULT_SHEET}")',
     )
+    p.add_argument(
+        "--p-adjust",
+        choices=("none", "fdr", "holm"),
+        default=None,
+        help="Multiple-testing for stars (default: none = raw p)",
+    )
+    p.add_argument(
+        "--individuals",
+        action="store_true",
+        help="Also draw thin individual pair traces",
+    )
     return p.parse_args()
 
 
 def main():
+    global P_ADJUST_METHOD, SHOW_INDIVIDUAL_TRACES
     args = parse_args()
+    if args.p_adjust is not None:
+        P_ADJUST_METHOD = args.p_adjust
+    if args.individuals:
+        SHOW_INDIVIDUAL_TRACES = True
     folder = ask_data_folder(args.folder)
     excel_path = find_excel(folder)
     out_dir = folder / FIGURES_DIR_NAME
