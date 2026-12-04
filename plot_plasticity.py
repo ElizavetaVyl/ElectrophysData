@@ -224,8 +224,10 @@ CLUSTER_MAX_GAP = 1
 # Drop singleton clusters (one significant time = one comparison, not a stretch).
 CLUSTER_MIN_POINTS = 2
 # Post-hoc test policy: one method for ALL post times of a curve.
-# "auto" = Shapiro on baseline pool once → Welch if normal else Mann–Whitney.
-POSTHOC_TEST = "auto"  # "auto" | "welch" | "mw"
+# Default Mann–Whitney: data are baseline-normalised, so Shapiro on baseline
+# can look "normal" even when post-time spreads are not.
+# "auto" = Shapiro on baseline pool → Welch if normal else MW.
+POSTHOC_TEST = "mw"  # "auto" | "welch" | "mw"
 
 # Direction colours (not red/purple): teal vs amber — distinct on screen/print
 COLOR_12 = "#0F766E"  # teal  — 1→2 / cell 1
@@ -2715,7 +2717,7 @@ def parse_args():
         "--posthoc",
         choices=("auto", "welch", "mw"),
         default=None,
-        help="Post-hoc test for ALL times of a curve (default auto)",
+        help="Post-hoc test for ALL times of a curve (default mw)",
     )
     p.add_argument(
         "--no-stars",
