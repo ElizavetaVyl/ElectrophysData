@@ -991,7 +991,14 @@ def shapiro_ok(x: np.ndarray) -> tuple[bool, float | None]:
 def choose_posthoc_method(baseline: np.ndarray, policy: str | None = None) -> str:
     """
     One test for all post times of a curve (do not mix Welch/MW across times).
-    auto: Shapiro on baseline pool → welch if normal else mw.
+
+    Both Welch and Mann–Whitney assume *independent* samples (here: pairs at
+    one post time vs pooled baseline values — unpaired between the two groups).
+
+    auto:
+      - Shapiro on the baseline pool
+      - normal → Welch t-test (independent, unequal variance, approx. normal)
+      - not normal → Mann–Whitney U (independent, non-parametric / non-normal)
     """
     pol = (policy or POSTHOC_TEST).lower().strip()
     if pol in ("welch", "t", "ttest"):
@@ -1008,7 +1015,7 @@ def compare_to_baseline(
     *,
     method: str = "mw",
 ) -> dict:
-    """Unpaired post vs baseline with a *fixed* method for the whole curve."""
+    """Unpaired post vs baseline (independent groups) with a fixed method."""
     a = np.asarray(post, dtype=float)
     b = np.asarray(baseline, dtype=float)
     a = a[np.isfinite(a)]
@@ -1225,6 +1232,18 @@ def choose_axis_t_max(times: np.ndarray, n_at_t: np.ndarray) -> float:
     return float(np.nanmax(times))
 
 
+def baseline_mask_on_plot(times: np.ndarray, n_at_t: np.ndarray) -> np.ndarray:
+    """
+    Baseline times that appear on the figure x-axis:
+    t ≤ 0 and t ≥ axis start (first time with n ≥ MIN_N_FOR_AXIS_START).
+    Empty early times (n < threshold, left of the axis) are excluded from the pool.
+    """
+    times = np.asarray(times, dtype=float)
+    n_at_t = np.asarray(n_at_t, dtype=int)
+    t_min = choose_axis_t_min(times, n_at_t)
+    return (times <= 0) & (times >= t_min - 1e-9)
+
+
 def nice_time_ticks(t_min: float, t_max: float, step: float = 5.0) -> np.ndarray:
     """Readable x ticks at multiples of `step` (e.g. …, −5, 0, 5, 10, …), always include 0 if in range."""
     if not np.isfinite(t_min) or not np.isfinite(t_max) or t_max < t_min:
@@ -1404,7 +1423,8 @@ def post_vs_baseline_stats(
 ) -> dict:
     """
     Extra step (optional): omnibus time effect.
-    Then for each t > 0: compare vs pooled baseline (all t ≤ 0).
+    Then for each t > 0: compare vs pooled baseline on the *plotted* window
+    (t ≤ 0 and t ≥ axis start, same as the figure — not empty early times).
     Stars are drawn only if omnibus is significant (when gate is on).
     `adjust`: "none" | "fdr" | "holm".
     """
@@ -1416,7 +1436,8 @@ def post_vs_baseline_stats(
     mat = np.asarray(mat, dtype=float)
     omni = omnibus_time_effect(mat, times)
 
-    base_mask = times <= 0
+    n_at_t = _n_at_times(mat)
+    base_mask = baseline_mask_on_plot(times, n_at_t)
     post_mask = times > 0
     baseline = mat[base_mask, :].ravel()
     baseline = baseline[np.isfinite(baseline)]
@@ -1499,7 +1520,12 @@ def post_vs_baseline_stats(
 
 
 def _sample_baseline_means(mat: np.ndarray, times: np.ndarray) -> np.ndarray:
-    base = np.asarray(times, dtype=float) <= 0
+    """Per-pair mean over baseline times that appear on the plot x-axis."""
+    times = np.asarray(times, dtype=float)
+    mat = np.asarray(mat, dtype=float)
+    base = baseline_mask_on_plot(times, _n_at_times(mat))
+    if not np.any(base):
+        base = times <= 0
     with np.errstate(all="ignore"):
         b = np.nanmean(mat[base, :], axis=0)
     return np.asarray(b, dtype=float)
@@ -1582,7 +1608,8 @@ def baseline_stability_stats(mat: np.ndarray, times: np.ndarray) -> dict:
     """
     times = np.asarray(times, dtype=float)
     mat = np.asarray(mat, dtype=float)
-    base_idx = np.where(times <= 0)[0]
+    base_mask = baseline_mask_on_plot(times, _n_at_times(mat))
+    base_idx = np.where(base_mask)[0]
     out: dict = {
         "n_times": int(len(base_idx)),
         "omnibus_p": float("nan"),
@@ -1596,11 +1623,11 @@ def baseline_stability_stats(mat: np.ndarray, times: np.ndarray) -> dict:
         "note": "",
     }
     if len(base_idx) < 2:
-        out["note"] = "need ≥2 baseline times"
+        out["note"] = "need ≥2 plotted baseline times"
         out["stable"] = True  # cannot detect drift
         return out
 
-    # Omnibus on baseline window only
+    # Omnibus on plotted baseline window only
     omni = omnibus_time_effect(mat[base_idx, :], times[base_idx])
     out["omnibus_p"] = omni.get("omnibus_p", float("nan"))
     out["omnibus_method"] = omni.get("omnibus_method", "n/a")
@@ -2301,7 +2328,9 @@ def _stats_lines_for_keys(
         "1) Baseline stability (t≤0 only): omnibus + early vs late — "
         "if unstable, pooling baseline is questionable.",
         "2) Omnibus over all time (LMM / cluster-OLS / KW).",
-        "3) Post-hoc each t>0 vs pooled baseline — ONE test per curve; "
+        "3) Post-hoc each t>0 vs pooled baseline on the plotted axis "
+        "(t≤0 from axis start only; empty early times excluded) — "
+        "ONE test per curve (Welch if baseline~normal else Mann–Whitney); "
         "stars on plot = FDR (raw/Holm in table).",
         "4) Temporal CLUSTER: first delta=y−baseline, then raw one-sample t "
         f"(no FDR) at each t>0; ≥{CLUSTER_MIN_POINTS} sig times bridged "
