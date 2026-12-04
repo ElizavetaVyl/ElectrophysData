@@ -27,8 +27,9 @@ Companion *_stats.png keeps full tables.
 Stim/drug windows shaded per category (μM labels); AUC includes pos-only
 (potentiation) and neg-only (depression).
 
+Interactive (no flags): folder dialog → one window for stimulations + figures.
 CLI:
-  python plot_plasticity.py --folder PATH
+  python plot_plasticity.py
   python plot_plasticity.py --folder PATH --sheets all --figures cc_gj,rin_em
   python plot_plasticity.py --folder PATH --sheet alt_young,dhpg_old
   python plot_plasticity.py --folder PATH --list-sheets
@@ -538,272 +539,77 @@ def list_available_categories(excel_path: Path) -> list[dict]:
     return available
 
 
-def _ask_sheets_tk(catalog: list[dict], out_dir: Path) -> list[str] | None:
-    """Checkbox window; returns selected category ids, [] if none, None if cancelled."""
+def _bring_tk_to_front(root) -> None:
+    """Make a Tk window visible above other apps (macOS/Windows)."""
     import tkinter as tk
-    from tkinter import ttk
 
-    root = tk.Tk()
-    root.title("Select plasticity categories / sheets")
-    root.geometry("760x600")
-    root.minsize(540, 420)
-
-    frm = ttk.Frame(root, padding=10)
-    frm.pack(fill=tk.BOTH, expand=True)
-    ttk.Label(
-        frm,
-        text=(
-            "Choose plasticity sheets to plot.\n"
-            "Missing sheets are listed but disabled.\n"
-            f"Output: {out_dir}/<sheet-name>/\n"
-            "Stimulation windows (when set) are shaded on each figure."
-        ),
-        justify=tk.LEFT,
-    ).pack(anchor=tk.W, pady=(0, 8))
-
-    canvas = tk.Canvas(frm, highlightthickness=0)
-    scroll = ttk.Scrollbar(frm, orient=tk.VERTICAL, command=canvas.yview)
-    inner = ttk.Frame(canvas)
-    inner.bind(
-        "<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all"))
-    )
-    canvas.create_window((0, 0), window=inner, anchor=tk.NW)
-    canvas.configure(yscrollcommand=scroll.set)
-    canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-    scroll.pack(side=tk.RIGHT, fill=tk.Y)
-
-    vars_by_id: dict[str, tk.BooleanVar] = {}
-    for cat in catalog:
-        avail = bool(cat.get("available"))
-        mark = ""
-        if avail:
-            mark = f"  → sheet {cat['resolved_sheet']!r}"
-        else:
-            near = cat.get("near") or []
-            mark = "  [MISSING in workbook]"
-            if near:
-                mark += f" (near: {', '.join(near)})"
-        var = tk.BooleanVar(value=False)
-        vars_by_id[cat["id"]] = var
-        cb = ttk.Checkbutton(
-            inner,
-            text=f"{cat['label']}{mark}",
-            variable=var,
-            state=(tk.NORMAL if avail else tk.DISABLED),
-        )
-        cb.pack(anchor=tk.W, pady=2)
-
-    result: dict[str, list[str] | None] = {"ids": None}
-
-    def _select_all(val: bool):
-        for cat in catalog:
-            if cat.get("available"):
-                vars_by_id[cat["id"]].set(val)
-
-    def _ok():
-        result["ids"] = [cid for cid, v in vars_by_id.items() if v.get()]
-        root.destroy()
-
-    def _cancel():
-        result["ids"] = None
-        root.destroy()
-
-    btns = ttk.Frame(root, padding=10)
-    btns.pack(fill=tk.X)
-    ttk.Button(btns, text="Select all available", command=lambda: _select_all(True)).pack(
-        side=tk.LEFT, padx=4
-    )
-    ttk.Button(btns, text="Clear", command=lambda: _select_all(False)).pack(
-        side=tk.LEFT, padx=4
-    )
-    ttk.Button(btns, text="Cancel", command=_cancel).pack(side=tk.RIGHT, padx=4)
-    ttk.Button(btns, text="OK", command=_ok).pack(side=tk.RIGHT, padx=4)
-    root.protocol("WM_DELETE_WINDOW", _cancel)
-    root.mainloop()
-    return result["ids"]
+    try:
+        root.lift()
+        root.attributes("-topmost", True)
+        root.after_idle(root.attributes, "-topmost", False)
+        root.focus_force()
+    except tk.TclError:
+        pass
 
 
-def _ask_sheets_console(catalog: list[dict], out_dir: Path) -> list[str] | None:
-    print("\nSelect plasticity categories / sheets to plot.")
-    print(f"Output folder: {out_dir}/<sheet-name>/")
-    print("  all   — all available sheets")
-    print("  none / empty — cancel")
-    print("  e.g. 1,3,5 or alt_young,dhpg_old\n")
-    for i, cat in enumerate(catalog, start=1):
-        if cat.get("available"):
-            mark = f" → {cat['resolved_sheet']!r}"
-        else:
-            mark = " [MISSING]"
-        print(f"  {i:2d}. {cat['id']:22s}  {cat['label']}{mark}")
-    raw = input("\nIDs or numbers > ").strip()
-    if not raw:
-        return None
+def _parse_sheet_tokens(catalog: list[dict], raw: str) -> list[str]:
+    """Parse 'all' / ids / labels / numbers → available category ids (order preserved)."""
+    raw = raw.strip()
     if raw.lower() in {"all", "*"}:
         return [c["id"] for c in catalog if c.get("available")]
-    if raw.lower() in {"none", "cancel", "q"}:
-        return None
     tokens = [
         t.strip()
-        for t in raw.replace(";", ",").replace(" ", ",").split(",")
+        for t in raw.replace(";", ",").split(",")
         if t.strip()
     ]
     id_set = {c["id"] for c in catalog}
+    label_to_id = {c["label"].lower(): c["id"] for c in catalog}
     id_by_num = {str(i): c["id"] for i, c in enumerate(catalog, start=1)}
     selected: list[str] = []
     for t in tokens:
+        tl = t.lower()
         if t in id_set:
             selected.append(t)
+        elif tl in label_to_id:
+            selected.append(label_to_id[tl])
         elif t in id_by_num:
             selected.append(id_by_num[t])
         else:
-            print(f"  Unknown: {t}")
-    order = [c["id"] for c in catalog]
-    # only available
-    avail = {c["id"] for c in catalog if c.get("available")}
-    return [cid for cid in order if cid in set(selected) and cid in avail]
-
-
-def ask_which_sheets(
-    catalog: list[dict], out_dir: Path, cli_sheets: str | None = None
-) -> list[str] | None:
-    """
-    Return selected category ids.
-    cli_sheets: 'all', comma-separated ids/labels/numbers, or None → GUI/console.
-    """
-    if cli_sheets is not None:
-        raw = cli_sheets.strip()
-        if raw.lower() in {"all", "*"}:
-            return [c["id"] for c in catalog if c.get("available")]
-        tokens = [
-            t.strip()
-            for t in raw.replace(";", ",").split(",")
-            if t.strip()
-        ]
-        id_set = {c["id"] for c in catalog}
-        label_to_id = {c["label"].lower(): c["id"] for c in catalog}
-        id_by_num = {str(i): c["id"] for i, c in enumerate(catalog, start=1)}
-        selected: list[str] = []
-        for t in tokens:
-            tl = t.lower()
-            if t in id_set:
-                selected.append(t)
-            elif tl in label_to_id:
-                selected.append(label_to_id[tl])
-            elif t in id_by_num:
-                selected.append(id_by_num[t])
+            hit = None
+            for c in catalog:
+                if any(t.lower() == s.lower() for s in c["sheets"]):
+                    hit = c["id"]
+                    break
+            if hit:
+                selected.append(hit)
             else:
-                # try resolve as raw sheet name against categories
-                hit = None
-                for c in catalog:
-                    if any(t.lower() == s.lower() for s in c["sheets"]):
-                        hit = c["id"]
-                        break
-                if hit:
-                    selected.append(hit)
-                else:
-                    print(f"Unknown sheet/category: {t}")
-                    sys.exit(1)
-        avail = {c["id"] for c in catalog if c.get("available")}
-        order = [c["id"] for c in catalog]
-        chosen = [cid for cid in order if cid in set(selected)]
-        missing = [cid for cid in chosen if cid not in avail]
-        if missing:
-            print(
-                "Selected but missing in workbook: "
-                + ", ".join(category_by_id(m)["label"] for m in missing)  # type: ignore[index]
-            )
-        return [cid for cid in chosen if cid in avail]
-
-    try:
-        return _ask_sheets_tk(catalog, out_dir)
-    except Exception as exc:
-        print(f"Sheet selection window unavailable ({exc}); using console prompt.")
-        return _ask_sheets_console(catalog, out_dir)
+                print(f"Unknown sheet/category: {t}")
+                sys.exit(1)
+    avail = {c["id"] for c in catalog if c.get("available")}
+    order = [c["id"] for c in catalog]
+    chosen = [cid for cid in order if cid in set(selected)]
+    missing = [cid for cid in chosen if cid not in avail]
+    if missing:
+        print(
+            "Selected but missing in workbook: "
+            + ", ".join(category_by_id(m)["label"] for m in missing)  # type: ignore[index]
+        )
+    return [cid for cid in chosen if cid in avail]
 
 
-def _ask_figures_tk() -> list[str] | None:
-    """Checkbox window for which figure groups to build."""
-    import tkinter as tk
-    from tkinter import ttk
-
-    root = tk.Tk()
-    root.title("Select plasticity figures / metrics")
-    root.geometry("520x420")
-    root.minsize(420, 320)
-
-    frm = ttk.Frame(root, padding=10)
-    frm.pack(fill=tk.BOTH, expand=True)
-    ttk.Label(
-        frm,
-        text=(
-            "Choose which metric groups to plot for the selected sheets.\n"
-            "Each group becomes one multi-panel figure."
-        ),
-        justify=tk.LEFT,
-    ).pack(anchor=tk.W, pady=(0, 8))
-
-    vars_by_id: dict[str, tk.BooleanVar] = {}
-    for layout in FIGURE_LAYOUTS:
-        var = tk.BooleanVar(value=True)
-        vars_by_id[layout["id"]] = var
-        keys = ", ".join(k for group in layout["panels"] for k in group)
-        ttk.Checkbutton(
-            frm,
-            text=f"{layout['label']}  ({keys})",
-            variable=var,
-        ).pack(anchor=tk.W, pady=2)
-
-    result: dict[str, list[str] | None] = {"ids": None}
-
-    def _select_all(val: bool):
-        for v in vars_by_id.values():
-            v.set(val)
-
-    def _ok():
-        result["ids"] = [fid for fid, v in vars_by_id.items() if v.get()]
-        root.destroy()
-
-    def _cancel():
-        result["ids"] = None
-        root.destroy()
-
-    btns = ttk.Frame(root, padding=10)
-    btns.pack(fill=tk.X)
-    ttk.Button(btns, text="Select all", command=lambda: _select_all(True)).pack(
-        side=tk.LEFT, padx=4
-    )
-    ttk.Button(btns, text="Clear", command=lambda: _select_all(False)).pack(
-        side=tk.LEFT, padx=4
-    )
-    ttk.Button(btns, text="Cancel", command=_cancel).pack(side=tk.RIGHT, padx=4)
-    ttk.Button(btns, text="OK", command=_ok).pack(side=tk.RIGHT, padx=4)
-    root.protocol("WM_DELETE_WINDOW", _cancel)
-    root.mainloop()
-    return result["ids"]
-
-
-def _ask_figures_console() -> list[str] | None:
-    print("\nSelect figure / metric groups to plot.")
-    print("  all   — all groups")
-    print("  none / empty — cancel")
-    print("  e.g. 1,2 or cc_gj,rin_em\n")
-    for i, layout in enumerate(FIGURE_LAYOUTS, start=1):
-        keys = ", ".join(k for group in layout["panels"] for k in group)
-        print(f"  {i:2d}. {layout['id']:12s}  {layout['label']}  [{keys}]")
-    raw = input("\nIDs or numbers > ").strip()
-    if not raw:
-        return None
+def _parse_figure_tokens(raw: str) -> list[str]:
+    raw = raw.strip()
     if raw.lower() in {"all", "*"}:
         return [layout["id"] for layout in FIGURE_LAYOUTS]
-    if raw.lower() in {"none", "cancel", "q"}:
-        return None
     tokens = [
         t.strip()
-        for t in raw.replace(";", ",").replace(" ", ",").split(",")
+        for t in raw.replace(";", ",").split(",")
         if t.strip()
     ]
     id_set = {layout["id"] for layout in FIGURE_LAYOUTS}
-    id_by_num = {str(i): layout["id"] for i, layout in enumerate(FIGURE_LAYOUTS, start=1)}
+    id_by_num = {
+        str(i): layout["id"] for i, layout in enumerate(FIGURE_LAYOUTS, start=1)
+    }
     label_to_id = {layout["label"].lower(): layout["id"] for layout in FIGURE_LAYOUTS}
     selected: list[str] = []
     for t in tokens:
@@ -815,61 +621,266 @@ def _ask_figures_console() -> list[str] | None:
         elif t in id_by_num:
             selected.append(id_by_num[t])
         else:
-            print(f"  Unknown: {t}")
+            print(f"Unknown figure group: {t}")
+            sys.exit(1)
     order = [layout["id"] for layout in FIGURE_LAYOUTS]
     return [fid for fid in order if fid in set(selected)]
 
 
-def ask_which_figures(cli_figures: str | None = None) -> list[str] | None:
+def _ask_plasticity_selection_tk(
+    catalog: list[dict], out_dir: Path
+) -> tuple[list[str] | None, list[str] | None]:
     """
-    Return selected figure-layout ids.
-    cli_figures: 'all', comma-separated ids/labels/numbers, or None → GUI/console.
+    One window: stimulations/sheets + figure groups.
+    Returns (sheet_ids, figure_ids); either None if cancelled.
     """
-    if cli_figures is not None:
-        raw = cli_figures.strip()
-        if raw.lower() in {"all", "*"}:
-            return [layout["id"] for layout in FIGURE_LAYOUTS]
-        tokens = [
-            t.strip()
-            for t in raw.replace(";", ",").split(",")
-            if t.strip()
-        ]
-        id_set = {layout["id"] for layout in FIGURE_LAYOUTS}
-        id_by_num = {
-            str(i): layout["id"] for i, layout in enumerate(FIGURE_LAYOUTS, start=1)
-        }
-        label_to_id = {
-            layout["label"].lower(): layout["id"] for layout in FIGURE_LAYOUTS
-        }
-        selected: list[str] = []
-        for t in tokens:
-            tl = t.lower()
-            if t in id_set:
-                selected.append(t)
-            elif tl in label_to_id:
-                selected.append(label_to_id[tl])
-            elif t in id_by_num:
-                selected.append(id_by_num[t])
-            else:
-                print(f"Unknown figure group: {t}")
-                sys.exit(1)
-        order = [layout["id"] for layout in FIGURE_LAYOUTS]
-        return [fid for fid in order if fid in set(selected)]
+    import tkinter as tk
+    from tkinter import messagebox, ttk
 
+    root = tk.Tk()
+    root.title("Plasticity: select stimulations and figures")
+    root.geometry("780x720")
+    root.minsize(560, 520)
+    _bring_tk_to_front(root)
+
+    outer = ttk.Frame(root, padding=10)
+    outer.pack(fill=tk.BOTH, expand=True)
+    ttk.Label(
+        outer,
+        text=(
+            "1) Choose stimulation / sheet categories\n"
+            "2) Choose which metric figures to build\n"
+            f"Output: {out_dir}/<sheet-name>/"
+        ),
+        justify=tk.LEFT,
+    ).pack(anchor=tk.W, pady=(0, 8))
+
+    # --- sheets ---
+    sheet_box = ttk.LabelFrame(outer, text="Stimulations / sheets", padding=8)
+    sheet_box.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+    sheet_canvas = tk.Canvas(sheet_box, highlightthickness=0, height=260)
+    sheet_scroll = ttk.Scrollbar(
+        sheet_box, orient=tk.VERTICAL, command=sheet_canvas.yview
+    )
+    sheet_inner = ttk.Frame(sheet_canvas)
+    sheet_inner.bind(
+        "<Configure>",
+        lambda e: sheet_canvas.configure(scrollregion=sheet_canvas.bbox("all")),
+    )
+    sheet_canvas.create_window((0, 0), window=sheet_inner, anchor=tk.NW)
+    sheet_canvas.configure(yscrollcommand=sheet_scroll.set)
+    sheet_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+    sheet_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+
+    sheet_vars: dict[str, tk.BooleanVar] = {}
+    for cat in catalog:
+        avail = bool(cat.get("available"))
+        if avail:
+            mark = f"  → {cat['resolved_sheet']!r}"
+        else:
+            near = cat.get("near") or []
+            mark = "  [MISSING]"
+            if near:
+                mark += f" (near: {', '.join(near)})"
+        var = tk.BooleanVar(value=False)
+        sheet_vars[cat["id"]] = var
+        ttk.Checkbutton(
+            sheet_inner,
+            text=f"{cat['label']}{mark}",
+            variable=var,
+            state=(tk.NORMAL if avail else tk.DISABLED),
+        ).pack(anchor=tk.W, pady=1)
+
+    # --- figures ---
+    fig_box = ttk.LabelFrame(outer, text="Figures / metrics", padding=8)
+    fig_box.pack(fill=tk.BOTH, expand=False, pady=(0, 8))
+    fig_vars: dict[str, tk.BooleanVar] = {}
+    for layout in FIGURE_LAYOUTS:
+        var = tk.BooleanVar(value=True)
+        fig_vars[layout["id"]] = var
+        keys = ", ".join(k for group in layout["panels"] for k in group)
+        ttk.Checkbutton(
+            fig_box,
+            text=f"{layout['label']}  ({keys})",
+            variable=var,
+        ).pack(anchor=tk.W, pady=1)
+
+    result: dict[str, list[str] | None] = {"sheets": None, "figures": None}
+
+    def _sheets_all(val: bool):
+        for cat in catalog:
+            if cat.get("available"):
+                sheet_vars[cat["id"]].set(val)
+
+    def _figs_all(val: bool):
+        for v in fig_vars.values():
+            v.set(val)
+
+    def _ok():
+        sheets = [cid for cid, v in sheet_vars.items() if v.get()]
+        figures = [fid for fid, v in fig_vars.items() if v.get()]
+        if not sheets:
+            messagebox.showinfo(
+                "Plasticity",
+                "Select at least one stimulation / sheet.",
+                parent=root,
+            )
+            return
+        if not figures:
+            messagebox.showinfo(
+                "Plasticity",
+                "Select at least one figure / metric group.",
+                parent=root,
+            )
+            return
+        # keep catalog / layout order
+        sheet_order = [c["id"] for c in catalog]
+        fig_order = [layout["id"] for layout in FIGURE_LAYOUTS]
+        result["sheets"] = [cid for cid in sheet_order if cid in set(sheets)]
+        result["figures"] = [fid for fid in fig_order if fid in set(figures)]
+        root.destroy()
+
+    def _cancel():
+        result["sheets"] = None
+        result["figures"] = None
+        root.destroy()
+
+    btns = ttk.Frame(root, padding=10)
+    btns.pack(fill=tk.X)
+    ttk.Button(
+        btns, text="All sheets", command=lambda: _sheets_all(True)
+    ).pack(side=tk.LEFT, padx=3)
+    ttk.Button(
+        btns, text="Clear sheets", command=lambda: _sheets_all(False)
+    ).pack(side=tk.LEFT, padx=3)
+    ttk.Button(
+        btns, text="All figures", command=lambda: _figs_all(True)
+    ).pack(side=tk.LEFT, padx=3)
+    ttk.Button(
+        btns, text="Clear figures", command=lambda: _figs_all(False)
+    ).pack(side=tk.LEFT, padx=3)
+    ttk.Button(btns, text="Cancel", command=_cancel).pack(side=tk.RIGHT, padx=4)
+    ttk.Button(btns, text="Run selected", command=_ok).pack(side=tk.RIGHT, padx=4)
+    root.protocol("WM_DELETE_WINDOW", _cancel)
+    root.mainloop()
+    return result["sheets"], result["figures"]
+
+
+def _ask_plasticity_selection_console(
+    catalog: list[dict], out_dir: Path
+) -> tuple[list[str] | None, list[str] | None]:
+    print("\n=== Plasticity selection (console) ===")
+    print(f"Output: {out_dir}/<sheet-name>/")
+    print("\n1) Stimulations / sheets  (all | numbers/ids | cancel)")
+    for i, cat in enumerate(catalog, start=1):
+        mark = f" → {cat['resolved_sheet']!r}" if cat.get("available") else " [MISSING]"
+        print(f"  {i:2d}. {cat['id']:22s}  {cat['label']}{mark}")
+    raw_s = input("\nSheets > ").strip()
+    if not raw_s or raw_s.lower() in {"none", "cancel", "q"}:
+        return None, None
+    sheets = _parse_sheet_tokens(catalog, raw_s if raw_s.lower() != "all" else "all")
+    if raw_s.lower() == "all":
+        sheets = [c["id"] for c in catalog if c.get("available")]
+
+    print("\n2) Figures / metrics  (all | numbers/ids | cancel)")
+    for i, layout in enumerate(FIGURE_LAYOUTS, start=1):
+        keys = ", ".join(k for group in layout["panels"] for k in group)
+        print(f"  {i:2d}. {layout['id']:12s}  {layout['label']}  [{keys}]")
+    raw_f = input("\nFigures > ").strip()
+    if not raw_f or raw_f.lower() in {"none", "cancel", "q"}:
+        return None, None
+    figures = _parse_figure_tokens(raw_f if raw_f.lower() != "all" else "all")
+    return sheets, figures
+
+
+def ask_plasticity_selection(
+    catalog: list[dict],
+    out_dir: Path,
+    *,
+    cli_sheets: str | None = None,
+    cli_figures: str | None = None,
+) -> tuple[list[str] | None, list[str] | None]:
+    """
+    Interactive (or CLI) choice of sheets + figure groups.
+    Returns (sheet_ids, figure_ids); (None, None) if cancelled.
+    """
+    if cli_sheets is not None and cli_figures is not None:
+        return (
+            _parse_sheet_tokens(catalog, cli_sheets),
+            _parse_figure_tokens(cli_figures),
+        )
+
+    # One or both missing → prefer one combined GUI (pre-check CLI parts after)
+    if cli_sheets is None and cli_figures is None:
+        try:
+            return _ask_plasticity_selection_tk(catalog, out_dir)
+        except Exception as exc:
+            print(f"Selection window unavailable ({exc}); using console prompts.")
+            return _ask_plasticity_selection_console(catalog, out_dir)
+
+    # Partial CLI: still open the combined window so the other half is visible,
+    # then override the CLI-provided half.
     try:
-        return _ask_figures_tk()
+        sheets_ui, figures_ui = _ask_plasticity_selection_tk(catalog, out_dir)
     except Exception as exc:
-        print(f"Figure selection window unavailable ({exc}); using console prompt.")
-        return _ask_figures_console()
+        print(f"Selection window unavailable ({exc}); using console prompts.")
+        sheets_ui, figures_ui = _ask_plasticity_selection_console(catalog, out_dir)
+    if sheets_ui is None and figures_ui is None:
+        return None, None
+    sheets = (
+        _parse_sheet_tokens(catalog, cli_sheets)
+        if cli_sheets is not None
+        else sheets_ui
+    )
+    figures = (
+        _parse_figure_tokens(cli_figures)
+        if cli_figures is not None
+        else figures_ui
+    )
+    return sheets, figures
 
 
 def ask_data_folder(cli_folder: str | None = None) -> Path:
     if cli_folder:
-        raw = cli_folder
-    else:
-        print("Enter the folder that contains the Excel file:")
-        print(f"  (expected file name: {EXCEL_NAME})")
-        raw = input("> ").strip().strip('"').strip("'")
+        folder = Path(cli_folder).expanduser()
+        if not folder.is_dir():
+            print(f"Folder not found: {folder}")
+            sys.exit(1)
+        return folder
+
+    # Prefer a folder dialog (same spirit as general-properties GUI)
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+
+        root = tk.Tk()
+        root.withdraw()
+        _bring_tk_to_front(root)
+        chosen = filedialog.askdirectory(
+            parent=root,
+            title=f"Select folder with {EXCEL_NAME}",
+            mustexist=True,
+        )
+        root.destroy()
+        if chosen:
+            folder = Path(chosen).expanduser()
+            if folder.is_dir():
+                return folder
+            print(f"Folder not found: {folder}")
+            sys.exit(1)
+        # cancelled dialog → try console if interactive
+    except Exception as exc:
+        print(f"Folder dialog unavailable ({exc}); using console.")
+
+    if not sys.stdin.isatty():
+        print(
+            "Non-interactive session: pass --folder PATH "
+            "(no folder dialog could be shown)."
+        )
+        sys.exit(1)
+    print("Enter the folder that contains the Excel file:")
+    print(f"  (expected file name: {EXCEL_NAME})")
+    raw = input("> ").strip().strip('"').strip("'")
     if not raw:
         print("No folder given. Exit.")
         sys.exit(1)
@@ -2726,23 +2737,29 @@ def main():
             print(f"  - {n}")
         return
 
-    selected = ask_which_sheets(catalog, out_root, cli_sheets=args.sheets)
-    if selected is None:
+    selected, figure_ids = ask_plasticity_selection(
+        catalog,
+        out_root,
+        cli_sheets=args.sheets,
+        cli_figures=args.figures,
+    )
+    if selected is None or figure_ids is None:
         print("Cancelled — no figures generated.")
         return
     if not selected:
         print("Nothing selected — no figures generated.")
         return
-
-    figure_ids = ask_which_figures(cli_figures=args.figures)
-    if figure_ids is None:
-        print("Cancelled — no figures generated.")
-        return
     if not figure_ids:
         print("No figure groups selected — nothing to plot.")
         return
     print(
-        f"\nFigure groups: "
+        "\nSheets: "
+        + ", ".join(
+            (category_by_id(cid) or {}).get("label", cid) for cid in selected
+        )
+    )
+    print(
+        "Figures: "
         + ", ".join(
             figure_layout_by_id(fid)["label"]  # type: ignore[index]
             for fid in figure_ids
