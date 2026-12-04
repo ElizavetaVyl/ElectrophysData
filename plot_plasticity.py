@@ -20,12 +20,13 @@ Categories / sheets (see PLASTICITY_CATEGORIES):
 Output:
   <data_folder>/plasticity figures/<sheet-slug>/
 
-Baseline: t ≤ 0. Omnibus / post-hoc / cluster / AUC always computed.
-Main figure: mean±SEM + FDR stars + cluster shade + n; AUC strip below.
+Baseline: t ≤ 0. Omnibus / post-hoc / cluster / AUC / Haas epochs computed.
+Main figure: mean±SEM + FDR stars + cluster lane + AUC; Haas strip when
+category defines epochs. CC/Gj panels share one y-scale.
 Post-hoc uses ONE test per curve (--posthoc auto|welch|mw).
 Companion *_stats.png keeps full tables.
 Stim/drug windows shaded per category (μM labels); AUC includes pos-only
-(potentiation) and neg-only (depression).
+(potentiation) and neg-only (depression). Haas: mean(epoch)−baseline vs 0.
 
 Interactive (no flags): folder dialog → one window for stimulations + figures.
 CLI:
@@ -65,6 +66,8 @@ FIGURES_DIR_NAME = "plasticity figures"
 # Canonical plasticity categories / Excel sheet names (aliases for fuzzy match).
 # `windows`: list of {kind, t0, t1|None, label}. t1=None → open to axis end.
 # kind "stim" / "stim2" pick colours (see WINDOW_COLORS).
+# `haas_epochs`: predefined post windows for Haas-style mean-delta vs 0
+#   (per pair: mean(y in epoch) − baseline_mean; Wilcoxon vs 0).
 _WIN_STIM_3 = [{"kind": "stim", "t0": 0.0, "t1": 3.0, "label": "stimulation"}]
 _WIN_STIM_5 = [{"kind": "stim", "t0": 0.0, "t1": 5.0, "label": "stimulation"}]
 _WIN_STIM_20 = [{"kind": "stim", "t0": 0.0, "t1": 20.0, "label": "stimulation"}]
@@ -82,6 +85,19 @@ _WIN_TOTAL_BLOCK = [
         "label": "+Mefloquine 50 μM",
     },
 ]
+_HAAS_3_20_20P = [
+    {"t0": 3.0, "t1": 20.0, "label": "3–20 min"},
+    {"t0": 20.0, "t1": None, "label": "≥20 min"},
+]
+_HAAS_5_20_20P = [
+    {"t0": 5.0, "t1": 20.0, "label": "5–20 min"},
+    {"t0": 20.0, "t1": None, "label": "≥20 min"},
+]
+_HAAS_MAS7 = [{"t0": 5.0, "t1": 25.0, "label": "5–25 min"}]
+_HAAS_DHPG = [{"t0": 5.0, "t1": 10.0, "label": "5–10 min"}]
+_HAAS_MEFLO = [
+    {"t0": 5.0, "t1": None, "label": ">5 min", "open_left": True},
+]
 
 PLASTICITY_CATEGORIES: list[dict] = [
     {
@@ -89,12 +105,14 @@ PLASTICITY_CATEGORIES: list[dict] = [
         "label": "Alternating (young)",
         "sheets": ("Alternating (young)", "Alternating(young)", "alternating (young)"),
         "windows": _WIN_STIM_3,
+        "haas_epochs": _HAAS_3_20_20P,
     },
     {
         "id": "alt_old",
         "label": "Alternating (old)",
         "sheets": ("Alternating (old)", "Alternating(old)", "alternating (old)"),
         "windows": _WIN_STIM_3,
+        "haas_epochs": _HAAS_3_20_20P,
     },
     {
         "id": "dps_young",
@@ -104,13 +122,15 @@ PLASTICITY_CATEGORIES: list[dict] = [
             "Double Pulse Shifted(young)",
             "double pulse shifted (young)",
         ),
-        "windows": None,
+        "windows": _WIN_STIM_3,
+        "haas_epochs": _HAAS_3_20_20P,
     },
     {
         "id": "tonic6_young",
         "label": "Tonic 6 Hz (young)",
         "sheets": ("Tonic 6 Hz (young)", "Tonic 6Hz (young)", "tonic 6 hz (young)"),
         "windows": None,
+        "haas_epochs": None,
     },
     {
         "id": "uni_tonic_all_young",
@@ -120,7 +140,8 @@ PLASTICITY_CATEGORIES: list[dict] = [
             "Unilateral Tonic (all young)",
             "unilateral tonic (all, young)",
         ),
-        "windows": None,
+        "windows": _WIN_STIM_3,
+        "haas_epochs": _HAAS_3_20_20P,
     },
     {
         "id": "uni_tonic_alls_young",
@@ -130,7 +151,8 @@ PLASTICITY_CATEGORIES: list[dict] = [
             "Unilateral Tonic (all s young)",
             "unilateral tonic (all s, young)",
         ),
-        "windows": None,
+        "windows": _WIN_STIM_3,
+        "haas_epochs": _HAAS_3_20_20P,
     },
     {
         "id": "uni_tonic_fail_young",
@@ -140,55 +162,64 @@ PLASTICITY_CATEGORIES: list[dict] = [
             "Unilateral Tonic (fail young)",
             "unilateral tonic (fail, young)",
         ),
-        "windows": None,
+        "windows": _WIN_STIM_3,
+        "haas_epochs": _HAAS_3_20_20P,
     },
     {
         "id": "burst_young",
         "label": "Burst (young)",
         "sheets": ("Burst (young)", "Burst(young)", "burst (young)"),
-        "windows": None,
+        "windows": _WIN_STIM_5,
+        "haas_epochs": _HAAS_5_20_20P,
     },
     {
         "id": "mas7_young",
         "label": "MAS7 (young)",
         "sheets": ("MAS7 (young)", "MAS7(young)", "mas7 (young)"),
         "windows": _WIN_STIM_20,
+        "haas_epochs": _HAAS_MAS7,
     },
     {
         "id": "mas7_old",
         "label": "MAS7 (old)",
         "sheets": ("MAS7(old)", "MAS7 (old)", "mas7(old)", "mas7 (old)"),
         "windows": _WIN_STIM_20,
+        "haas_epochs": _HAAS_MAS7,
     },
     {
         "id": "dhpg_young",
         "label": "DHPG (young)",
         "sheets": ("DHPG (young)", "DHPG(young)", "dhpg (young)"),
         "windows": _WIN_STIM_5,
+        "haas_epochs": _HAAS_DHPG,
     },
     {
         "id": "dhpg_old",
         "label": "DHPG (old)",
         "sheets": ("DHPG (old)", "DHPG(old)", "dhpg (old)"),
         "windows": _WIN_STIM_5,
+        "haas_epochs": _HAAS_DHPG,
     },
     {
         "id": "meflo25",
         "label": "Meflo 25",
         "sheets": ("Meflo 25", "Meflo25", "meflo 25"),
         "windows": None,
+        "haas_epochs": _HAAS_MEFLO,
     },
     {
         "id": "meflo50",
         "label": "Meflo 50",
         "sheets": ("Meflo 50", "Meflo50", "meflo 50"),
         "windows": None,
+        "haas_epochs": _HAAS_MEFLO,
     },
     {
         "id": "total_block",
         "label": "Total Block",
         "sheets": ("Total Block", "TotalBlock", "total block"),
         "windows": _WIN_TOTAL_BLOCK,
+        "haas_epochs": None,
     },
 ]
 DEFAULT_SHEET = PLASTICITY_CATEGORIES[0]["label"]
@@ -386,6 +417,8 @@ FIGURE_LAYOUTS: list[dict] = [
         "outfile": "01_CC_Gj_vs_time.png",
         "title": r"Coupling vs time ({sheet})",
         "panels": [["CC12", "CC21"], ["Gj12", "Gj21"]],
+        # One shared y-range across CC and Gj panels (same figure).
+        "share_y": True,
     },
     {
         "id": "rin_em",
@@ -1216,6 +1249,7 @@ def load_alternating_sheet(
         "category_id": category_id,
         "category_label": (cat["label"] if cat else sheet),
         "windows": (cat.get("windows") if cat else None),
+        "haas_epochs": (cat.get("haas_epochs") if cat else None),
     }
 
 
@@ -1494,12 +1528,114 @@ def omnibus_time_effect(mat: np.ndarray, times: np.ndarray) -> dict:
     return out
 
 
+def _epoch_time_mask(
+    times: np.ndarray,
+    t0: float,
+    t1: float | None,
+    *,
+    open_left: bool = False,
+) -> np.ndarray:
+    """Boolean mask for Haas epoch times. open_left → times > t0 (e.g. Meflo >5)."""
+    times = np.asarray(times, dtype=float)
+    if open_left:
+        m = times > float(t0)
+    else:
+        m = times >= float(t0)
+    if t1 is not None:
+        m = m & (times <= float(t1))
+    return m
+
+
+def haas_epoch_stats(
+    mat: np.ndarray,
+    times: np.ndarray,
+    epochs: list[dict] | None,
+) -> dict:
+    """
+    Haas-style epoch summary (predefined windows).
+
+    For each pair and each epoch:
+      delta = mean(y in epoch) − that pair's baseline mean
+    Then Wilcoxon signed-rank of those deltas vs 0 (two-sided).
+    Same per-pair delta idea as AUC / clusters, but one mean per window.
+    """
+    times = np.asarray(times, dtype=float)
+    mat = np.asarray(mat, dtype=float)
+    out: dict = {"epochs": [], "note": "n/a"}
+    if not epochs:
+        out["note"] = "no Haas epochs defined for this category"
+        return out
+
+    bmean = _sample_baseline_means(mat, times)
+    n_samp = mat.shape[1]
+    results = []
+    for ep in epochs:
+        t0 = float(ep.get("t0", 0.0))
+        t1 = ep.get("t1")
+        t1_f = None if t1 is None else float(t1)
+        open_left = bool(ep.get("open_left", False))
+        label = str(ep.get("label") or f"{t0:g}–{'end' if t1_f is None else f'{t1_f:g}'}")
+        mask = _epoch_time_mask(times, t0, t1_f, open_left=open_left)
+        deltas = np.full(n_samp, np.nan, dtype=float)
+        n_times_used = int(np.sum(mask))
+        for s in range(n_samp):
+            if not np.isfinite(bmean[s]):
+                continue
+            y = mat[mask, s]
+            y = y[np.isfinite(y)]
+            if y.size < 1:
+                continue
+            deltas[s] = float(np.mean(y) - float(bmean[s]))
+
+        x = deltas[np.isfinite(deltas)]
+        block = {
+            "label": label,
+            "t0": t0,
+            "t1": t1_f,
+            "open_left": open_left,
+            "n_times": n_times_used,
+            "n": int(len(x)),
+            "mean": float("nan"),
+            "sem": float("nan"),
+            "p": float("nan"),
+            "test": "n/a",
+            "stars": "ns",
+            "deltas": deltas,
+        }
+        if len(x) >= 3:
+            block["mean"] = float(np.mean(x))
+            block["sem"] = float(stats.sem(x)) if len(x) >= 2 else 0.0
+            if np.allclose(x, 0.0):
+                block["p"] = 1.0
+                block["test"] = "Wilcoxon vs 0"
+            else:
+                try:
+                    res = stats.wilcoxon(
+                        x, alternative="two-sided", zero_method="wilcox"
+                    )
+                    block["p"] = float(res.pvalue)
+                    block["test"] = "Wilcoxon vs 0"
+                except Exception:
+                    res = stats.ttest_1samp(x, popmean=0.0)
+                    block["p"] = float(res.pvalue)
+                    block["test"] = "t-test vs 0"
+            block["stars"] = p_to_stars(block["p"])
+        results.append(block)
+
+    out["epochs"] = results
+    out["note"] = (
+        "Haas: per-pair mean(y in epoch) − baseline; Wilcoxon of deltas vs 0"
+    )
+    return out
+
+
 def post_vs_baseline_stats(
     mat: np.ndarray,
     times: np.ndarray,
     *,
     adjust: str | None = None,
     omnibus_gate: bool | None = None,
+    haas_epochs: list[dict] | None = None,
 ) -> dict:
     """
     Extra step (optional): omnibus time effect.
@@ -1578,6 +1714,7 @@ def post_vs_baseline_stats(
     cluster = temporal_cluster_stats(mat, times)
     auc = auc_post_stats(mat, times)
     base_stab = baseline_stability_stats(mat, times)
+    haas = haas_epoch_stats(mat, times, haas_epochs)
 
     return {
         "baseline_n": int(len(baseline)),
@@ -1595,6 +1732,7 @@ def post_vs_baseline_stats(
         "posthoc_method": posthoc_method,
         "cluster": cluster,
         "auc": auc,
+        "haas": haas,
         "baseline_stability": base_stab,
     }
 
@@ -1992,6 +2130,40 @@ def _family_ylabel(key: str, ylabels: dict[str, str], present: list[str]) -> str
     return family.get(present[0], "normalised value")
 
 
+def _collect_panel_ylim_bands(
+    times: np.ndarray,
+    keys: list[str],
+    data: dict,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Mean±SEM bands for adaptive ylim (optionally shared across panels)."""
+    metrics: dict[str, np.ndarray] = data["metrics"]
+    present = [k for k in keys if k in metrics]
+    if not present:
+        return []
+    n_stack = np.vstack([_n_at_times(metrics[k]) for k in present])
+    n_at_t = np.max(n_stack, axis=0)
+    t_min = choose_axis_t_min(times, n_at_t)
+    t_max = choose_axis_t_max(times, n_at_t)
+    in_x = (times >= t_min - 1e-9) & (times <= t_max + 1e-9)
+    bands: list[tuple[np.ndarray, np.ndarray]] = []
+    for key in present:
+        mat = metrics[key]
+        n_t = mat.shape[0]
+        mean = np.full(n_t, np.nan, dtype=float)
+        sem = np.full(n_t, np.nan, dtype=float)
+        for ti in range(n_t):
+            vals = mat[ti, :]
+            vals = vals[np.isfinite(vals)]
+            if vals.size < 1:
+                continue
+            mean[ti] = float(np.mean(vals))
+            sem[ti] = float(stats.sem(vals)) if vals.size >= 2 else 0.0
+        okm = np.isfinite(mean) & in_x
+        if okm.any():
+            bands.append((mean[okm], sem[okm]))
+    return bands
+
+
 def _plot_metric_curves(
     ax,
     times: np.ndarray,
@@ -2000,6 +2172,7 @@ def _plot_metric_curves(
     stats_by_key: dict[str, dict],
     *,
     show_n: bool = True,
+    ylim: tuple[float, float] | None = None,
 ):
     """Clean time-course: mean±SEM, baseline guides, cluster shade. No raw-p stars."""
     metrics: dict[str, np.ndarray] = data["metrics"]
@@ -2133,7 +2306,10 @@ def _plot_metric_curves(
             )
         )
 
-    y_min, y_max = choose_ylim_from_bands(bands_for_ylim)
+    if ylim is not None:
+        y_min, y_max = float(ylim[0]), float(ylim[1])
+    else:
+        y_min, y_max = choose_ylim_from_bands(bands_for_ylim)
     ax.set_ylim(y_min, y_max)
     ax.set_xlim(t_min - 0.3, t_max + 0.3)
     show_ticks = nice_time_ticks(t_min, t_max, step=5.0)
@@ -2473,6 +2649,129 @@ def _plot_auc_strip(ax, keys: list[str], data: dict, stats_by_key: dict[str, dic
     style_pub_ax(ax)
 
 
+def _plot_haas_strip(ax, keys: list[str], data: dict, stats_by_key: dict[str, dict]):
+    """
+    Haas-style epoch panel: mean±SEM of per-pair epoch deltas vs 0.
+    One bar group per direction; one bar per predefined epoch.
+    """
+    directions = data["directions"]
+    present = [k for k in keys if k in stats_by_key]
+    if not present:
+        ax.set_visible(False)
+        return
+
+    # Collect epoch labels in category order (from first key that has them)
+    epoch_labels: list[str] = []
+    for key in present:
+        eps = stats_by_key[key].get("haas", {}).get("epochs", [])
+        if eps:
+            epoch_labels = [e["label"] for e in eps]
+            break
+    if not epoch_labels:
+        ax.text(
+            0.5,
+            0.5,
+            "Haas epochs n/a for this category",
+            ha="center",
+            va="center",
+            transform=ax.transAxes,
+            fontsize=8,
+            color="0.45",
+        )
+        ax.set_xticks([])
+        style_pub_ax(ax)
+        return
+
+    n_ep = len(epoch_labels)
+    n_dir = len(present)
+    # layout: for each epoch, n_dir bars side by side
+    group_w = 0.8
+    bar_w = group_w / max(n_dir, 1)
+    x_groups = np.arange(n_ep, dtype=float)
+
+    ax.axhline(0.0, color="0.5", lw=0.8, ls=":")
+
+    legend_handles = []
+    all_vals: list[float] = []
+    for di, key in enumerate(present):
+        dtag = directions.get(key, "12")
+        color = DIR_COLOR.get(dtag, COLOR_12)
+        label = DIR_LABEL.get(dtag, key)
+        eps = {
+            e["label"]: e for e in stats_by_key[key].get("haas", {}).get("epochs", [])
+        }
+        means, sems, ps, stars = [], [], [], []
+        for lab in epoch_labels:
+            e = eps.get(lab, {})
+            means.append(float(e.get("mean", np.nan)))
+            sems.append(float(e.get("sem", 0.0) or 0.0))
+            ps.append(e.get("p"))
+            stars.append(e.get("stars", "ns"))
+        xs = x_groups - 0.5 * group_w + (di + 0.5) * bar_w
+        ax.bar(
+            xs,
+            means,
+            bar_w * 0.9,
+            yerr=sems,
+            color=color,
+            alpha=0.85,
+            edgecolor="0.2",
+            linewidth=0.5,
+            capsize=2.0,
+            error_kw={"lw": 0.9},
+            label=label,
+        )
+        legend_handles.append(
+            Line2D([0], [0], color=color, lw=6, alpha=0.85, label=label)
+        )
+        for xi, m, s, p, star in zip(xs, means, sems, ps, stars):
+            if not np.isfinite(m):
+                continue
+            all_vals.append(abs(m) + abs(s))
+            if p is None or not np.isfinite(float(p)):
+                continue
+            p = float(p)
+            txt = str(star) if star and star != "ns" else (
+                "<.001" if p < 0.001 else f"{p:.2f}"
+            )
+            y_err = m + (s if m >= 0 else -s)
+            ax.text(
+                xi,
+                y_err + (0.04 if m >= 0 else -0.04) * max(all_vals[-1], 0.05),
+                txt,
+                ha="center",
+                va="bottom" if m >= 0 else "top",
+                fontsize=7,
+                fontweight="bold" if star and star != "ns" else "normal",
+                color="0.15",
+                rotation=90,
+                clip_on=False,
+            )
+
+    y0, y1 = ax.get_ylim()
+    pad = 0.22 * max(abs(y0), abs(y1), 0.05)
+    ax.set_ylim(y0 - pad, y1 + pad)
+    ax.set_xticks(x_groups)
+    ax.set_xticklabels(epoch_labels, fontsize=8)
+    ax.set_ylabel("epoch Δ\n(norm)", fontsize=8)
+    ax.set_title(
+        r"Haas epochs: per-pair mean$(y)-\mathrm{baseline}$; Wilcoxon vs 0",
+        fontsize=8,
+        color="0.25",
+        loc="left",
+    )
+    if legend_handles:
+        ax.legend(
+            handles=legend_handles,
+            frameon=False,
+            fontsize=7,
+            loc="upper center",
+            bbox_to_anchor=(0.5, -0.28),
+            ncol=min(3, len(legend_handles)),
+        )
+    style_pub_ax(ax)
+
+
 def _stats_lines_for_keys(
     times: np.ndarray,
     keys: list[str],
@@ -2495,6 +2794,8 @@ def _stats_lines_for_keys(
         "(how often a cluster this strong appears by chance).",
         "5) AUC signed + pos-only (potentiation) + neg-only (depression); "
         "Wilcoxon vs 0.",
+        "6) Haas epochs (category-specific windows): per-pair "
+        "mean(y in epoch) − baseline; Wilcoxon of those deltas vs 0.",
         f"Stars on main plot: --p-adjust={P_ADJUST_METHOD!r}"
         + (" + omnibus gate." if USE_OMNIBUS_GATE else "."),
         "",
@@ -2544,6 +2845,23 @@ def _stats_lines_for_keys(
                 f"{block.get('test', 'n/a')} {format_p(block.get('p'))} "
                 f"{block.get('stars', '')}"
             )
+        # Haas epochs
+        haas_eps = st.get("haas", {}).get("epochs", [])
+        if not haas_eps:
+            lines.append("  Haas epochs: (none for this category)")
+        else:
+            lines.append("  Haas epochs (mean Δ vs 0):")
+            for e in haas_eps:
+                t1s = "end" if e.get("t1") is None else f"{e['t1']:g}"
+                left = ">" if e.get("open_left") else "≥"
+                lines.append(
+                    f"    {e.get('label')} [{left}{e.get('t0'):g}…{t1s}] "
+                    f"n={e.get('n', 0)} n_t={e.get('n_times', 0)}  "
+                    f"mean±SEM={e.get('mean', float('nan')):.3g}±"
+                    f"{e.get('sem', float('nan')):.3g}  "
+                    f"{e.get('test', 'n/a')} {format_p(e.get('p'))} "
+                    f"{e.get('stars', '')}"
+                )
         # Clusters
         clus = st.get("cluster", {}).get("clusters", [])
         if not clus:
@@ -2678,6 +2996,17 @@ def plot_plasticity_figures(
         print("  windows: " + "; ".join(bits))
     else:
         print("  (no stim/drug window defined for this category)")
+    haas_eps_cfg = data.get("haas_epochs")
+    if haas_eps_cfg:
+        bits = []
+        for e in haas_eps_cfg:
+            t1 = e.get("t1")
+            t1s = "end" if t1 is None else f"{t1:g}"
+            left = ">" if e.get("open_left") else "≥"
+            bits.append(f"{e.get('label')} [{left}{e.get('t0'):g}…{t1s}]")
+        print("  Haas epochs: " + "; ".join(bits))
+    else:
+        print("  (no Haas epochs defined for this category)")
     print(
         "Stats: omnibus always computed (LMM / cluster-OLS / KW); "
         "post-hoc always computed (each t>0 vs pooled baseline); "
@@ -2687,7 +3016,7 @@ def plot_plasticity_figures(
             if USE_OMNIBUS_GATE
             else " (not gated by omnibus)"
         )
-        + "; cluster + AUC (signed/pos/neg) always computed; companion *_stats.png."
+        + "; cluster + AUC (signed/pos/neg) + Haas epochs; companion *_stats.png."
     )
 
     if figure_ids is None:
@@ -2722,9 +3051,12 @@ def plot_plasticity_figures(
                 continue
 
             # Compute stats once per metric (always — even if omnibus ns)
+            haas_epochs = data.get("haas_epochs")
             stats_by_key: dict[str, dict] = {}
             for key in present_keys:
-                st = post_vs_baseline_stats(data["metrics"][key], times)
+                st = post_vs_baseline_stats(
+                    data["metrics"][key], times, haas_epochs=haas_epochs
+                )
                 stats_by_key[key] = st
                 om = st["omnibus"]
                 gate_txt = (
@@ -2749,12 +3081,23 @@ def plot_plasticity_figures(
                     if clus
                     else "none"
                 )
+                haas_eps = st.get("haas", {}).get("epochs", [])
+                haas_txt = (
+                    "; ".join(
+                        f"{e.get('label')} {format_p(e.get('p'))} "
+                        f"{e.get('stars', '')}"
+                        for e in haas_eps
+                    )
+                    if haas_eps
+                    else "n/a"
+                )
                 print(
                     f"  [{key}] baseline {stab} "
                     f"{format_p(bs.get('omnibus_p'))}; {gate_txt}; "
                     f"AUC signed {format_p(auc_s.get('p'))} {auc_s.get('stars', '')}"
                     f" / pos {format_p(auc_p.get('p'))} {auc_p.get('stars', '')}"
                     f" / neg {format_p(auc_n.get('p'))} {auc_n.get('stars', '')}; "
+                    f"Haas: {haas_txt}; "
                     f"clusters: {cl_txt}; baseline n={st['baseline_n']}; "
                     f"post ({st['adjust']}): "
                     + ", ".join(
@@ -2768,17 +3111,39 @@ def plot_plasticity_figures(
                 )
 
             n_panels = len(panels)
-            fig_w = 5.4 * n_panels + 0.6
-            fig = plt.figure(figsize=(fig_w, 7.4), constrained_layout=True)
-            gs = fig.add_gridspec(
-                3, n_panels, height_ratios=[3.2, 0.95, 1.55], hspace=0.28
+            has_haas = bool(haas_epochs)
+            n_rows = 4 if has_haas else 3
+            height_ratios = (
+                [3.2, 0.95, 1.4, 1.45] if has_haas else [3.2, 0.95, 1.55]
             )
+            fig_h = 9.0 if has_haas else 7.4
+            fig_w = 5.4 * n_panels + 0.6
+            fig = plt.figure(figsize=(fig_w, fig_h), constrained_layout=True)
+            gs = fig.add_gridspec(
+                n_rows, n_panels, height_ratios=height_ratios, hspace=0.28
+            )
+
+            # Shared y for CC/Gj (and any layout with share_y=True)
+            shared_ylim = None
+            if layout.get("share_y"):
+                all_bands: list[tuple[np.ndarray, np.ndarray]] = []
+                for group in panels:
+                    all_bands.extend(_collect_panel_ylim_bands(times, group, data))
+                if all_bands:
+                    shared_ylim = choose_ylim_from_bands(all_bands)
+
             for col, group in enumerate(panels):
                 ax = fig.add_subplot(gs[0, col])
                 ax_cl = fig.add_subplot(gs[1, col])
                 ax_auc = fig.add_subplot(gs[2, col])
                 info = _plot_metric_curves(
-                    ax, times, group, data, stats_by_key, show_n=True
+                    ax,
+                    times,
+                    group,
+                    data,
+                    stats_by_key,
+                    show_n=True,
+                    ylim=shared_ylim,
                 )
                 _plot_cluster_strip(
                     ax_cl,
@@ -2790,11 +3155,17 @@ def plot_plasticity_figures(
                     t_max=info.get("t_max"),
                 )
                 _plot_auc_strip(ax_auc, group, data, stats_by_key)
+                if has_haas:
+                    ax_haas = fig.add_subplot(gs[3, col])
+                    _plot_haas_strip(ax_haas, group, data, stats_by_key)
+            subtitle = (
+                r"top: mean$\pm$SEM, FDR stars, $n$; "
+                r"clusters; AUC (signed / pos / neg)"
+            )
+            if has_haas:
+                subtitle += r"; Haas epoch Δ"
             fig.suptitle(
-                title
-                + "\n"
-                r"top: mean$\pm$SEM, FDR stars, $n$ above x; "
-                r"middle: temporal clusters; bottom: AUC (signed / pos / neg)",
+                title + "\n" + subtitle,
                 fontsize=11,
                 color="0.15",
             )
