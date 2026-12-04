@@ -206,8 +206,9 @@ SHAPIRO_ALPHA = 0.05
 # Multiple-testing for stars on the plot: "none" | "fdr" | "holm"
 # Default FDR on the time-course (not raw — raw is only in *_stats).
 P_ADJUST_METHOD = "fdr"
-# Draw individual pair traces (thin). Off by default — mean ± SEM band instead.
-SHOW_INDIVIDUAL_TRACES = False
+# Draw individual pair traces under the mean (trial on — distrust of p / Excel).
+# Use --no-individuals to hide.
+SHOW_INDIVIDUAL_TRACES = True
 # Pointwise stars on the main time-course (FDR by default).
 SHOW_POINTWISE_STARS = True
 # Extra gate: if True, hide post-hoc stars when omnibus is ns.
@@ -1182,6 +1183,28 @@ def load_alternating_sheet(
         f"Plasticity: n_time={len(times)}, n_pairs={n_pairs}, "
         f"metrics={', '.join(metrics.keys())}"
     )
+    print(f"  pair_ids: {pair_ids}")
+    print(f"  times: {np.array2string(times, precision=4, separator=', ')}")
+    # Peek first metric so Excel mapping can be checked by eye
+    peek_key = next(iter(metrics))
+    peek = metrics[peek_key]
+    n_at = _n_at_times(peek)
+    t_min_plot = choose_axis_t_min(times, n_at)
+    print(
+        f"  debug [{peek_key}] axis starts at t={t_min_plot:g} "
+        f"(first n≥{MIN_N_FOR_AXIS_START}); per-pair values:"
+    )
+    for pi, pid in enumerate(pair_ids):
+        bits = []
+        for ti, t in enumerate(times):
+            v = peek[ti, pi]
+            if not np.isfinite(v):
+                continue
+            if t < t_min_plot - 1e-9:
+                continue
+            bits.append(f"{t:g}:{v:.4g}")
+        print(f"    {pid}: " + ", ".join(bits[:16]) + (" …" if len(bits) > 16 else ""))
+
     cat = category_by_id(category_id) if category_id else None
     return {
         "times": times,
@@ -1195,6 +1218,38 @@ def load_alternating_sheet(
         "category_label": (cat["label"] if cat else sheet),
         "windows": (cat.get("windows") if cat else None),
     }
+
+
+def dump_loaded_metrics_csv(data: dict, out_dir: Path) -> Path:
+    """
+    Write long-format CSV of everything loaded from Excel (for hand-check).
+    Columns: time, pair_id, metric, value
+    """
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / "00_loaded_metrics_debug.csv"
+    times = np.asarray(data["times"], dtype=float)
+    pair_ids = list(data.get("pair_ids") or [])
+    rows = []
+    for key, mat in data["metrics"].items():
+        mat = np.asarray(mat, dtype=float)
+        for pi in range(mat.shape[1]):
+            pid = pair_ids[pi] if pi < len(pair_ids) else f"pair{pi+1}"
+            for ti, t in enumerate(times):
+                v = mat[ti, pi]
+                if not np.isfinite(v):
+                    continue
+                rows.append(
+                    {
+                        "time_min": float(t),
+                        "pair_id": pid,
+                        "metric": key,
+                        "value": float(v),
+                    }
+                )
+    pd.DataFrame(rows).to_csv(path, index=False)
+    print(f"Debug CSV (check vs Excel): {path}")
+    return path
 
 
 # ---------------------------------------------------------------------------
@@ -1958,12 +2013,20 @@ def _plot_metric_curves(
         if SHOW_INDIVIDUAL_TRACES:
             for s in range(mat.shape[1]):
                 y = mat[:, s]
-                ok = np.isfinite(y) & np.isfinite(times)
+                ok = np.isfinite(y) & np.isfinite(times) & in_x
                 if int(ok.sum()) < 2:
                     continue
                 ax.plot(
-                    times[ok], y[ok], color=color, alpha=0.18, lw=0.7, zorder=2
+                    times[ok],
+                    y[ok],
+                    color=color,
+                    alpha=0.35,
+                    lw=1.0,
+                    zorder=2,
+                    solid_capstyle="round",
                 )
+                # include individuals in y-scale so outliers are visible
+                bands_for_ylim.append((y[ok], np.zeros(int(ok.sum()))))
         # Per-time mean±SEM; skip times with <1 (mean) / <2 (SEM) finite values
         n_t = mat.shape[0]
         mean = np.full(n_t, np.nan, dtype=float)
@@ -2694,7 +2757,12 @@ def parse_args():
     p.add_argument(
         "--individuals",
         action="store_true",
-        help="Also draw thin individual pair traces",
+        help="Draw individual pair traces (default: on)",
+    )
+    p.add_argument(
+        "--no-individuals",
+        action="store_true",
+        help="Hide individual pair traces (mean±SEM only)",
     )
     p.add_argument(
         "--omnibus",
@@ -2735,6 +2803,8 @@ def main():
         P_ADJUST_METHOD = args.p_adjust
     if args.individuals:
         SHOW_INDIVIDUAL_TRACES = True
+    if args.no_individuals:
+        SHOW_INDIVIDUAL_TRACES = False
     if args.no_stars:
         SHOW_POINTWISE_STARS = False
     if args.omnibus:
@@ -2817,6 +2887,7 @@ def main():
             continue
         sheet_out = out_root / _slugify_sheet(data["sheet"])
         sheet_out.mkdir(parents=True, exist_ok=True)
+        dump_loaded_metrics_csv(data, sheet_out)
         plot_plasticity_figures(data, sheet_out, figure_ids=figure_ids)
         print(f"  Saved under: {sheet_out}")
 
