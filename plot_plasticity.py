@@ -206,9 +206,8 @@ SHAPIRO_ALPHA = 0.05
 # Multiple-testing for stars on the plot: "none" | "fdr" | "holm"
 # Default FDR on the time-course (not raw — raw is only in *_stats).
 P_ADJUST_METHOD = "fdr"
-# Draw individual pair traces under the mean (trial on — distrust of p / Excel).
-# Use --no-individuals to hide.
-SHOW_INDIVIDUAL_TRACES = True
+# Draw individual pair traces under the mean. Off by default.
+SHOW_INDIVIDUAL_TRACES = False
 # Pointwise stars on the main time-course (FDR by default).
 SHOW_POINTWISE_STARS = True
 # Extra gate: if True, hide post-hoc stars when omnibus is ns.
@@ -2184,7 +2183,7 @@ def _plot_cluster_strip(
     t_max: float | None,
 ):
     """
-    Separate cluster lane(s): show only permutation-significant clusters.
+    Separate cluster lane(s): significant clusters solid; ns candidates pale.
     """
     directions = data["directions"]
     present = [k for k in keys if k in stats_by_key]
@@ -2211,9 +2210,8 @@ def _plot_cluster_strip(
         # baseline lane
         ax.plot([t_min, t_max], [row, row], color="0.85", lw=4, solid_capstyle="butt", zorder=1)
         for cl in stats_by_key[key].get("cluster", {}).get("clusters", []):
-            if not bool(cl.get("sig")):
-                continue  # draw only permutation-significant clusters
             any_cluster = True
+            sig = bool(cl.get("sig"))
             x0, x1 = float(cl["t0"]), float(cl["t1"])
             if abs(x1 - x0) < 1e-9:
                 x0, x1 = x0 - 0.4, x1 + 0.4
@@ -2221,15 +2219,17 @@ def _plot_cluster_strip(
                 [x0, x1],
                 [row, row],
                 color=color,
-                lw=7,
-                alpha=0.95,
+                lw=7 if sig else 4,
+                alpha=0.95 if sig else 0.35,
                 solid_capstyle="butt",
                 zorder=3,
             )
             ax.text(
                 0.5 * (x0 + x1),
                 row + 0.28,
-                f"{format_p(cl['p'])} * {cl.get('direction', '')}",
+                f"{format_p(cl['p'])}"
+                + (" *" if sig else "")
+                + f" {cl.get('direction', '')}",
                 ha="center",
                 va="bottom",
                 fontsize=7,
@@ -2241,7 +2241,7 @@ def _plot_cluster_strip(
         ax.text(
             0.5,
             0.5,
-            "no significant clusters",
+            f"no clusters (≥{CLUSTER_MIN_POINTS} times with raw p<0.05)",
             ha="center",
             va="center",
             transform=ax.transAxes,
@@ -2268,8 +2268,8 @@ def _plot_cluster_strip(
                 f"{lab} baseline DRIFT {format_p(bs.get('omnibus_p'))}"
             )
     title = (
-        f"Significant temporal clusters only (≥{CLUSTER_MIN_POINTS} pts; "
-        f"bridge missing + {CLUSTER_MAX_GAP} ns; sign-flip p<0.05)"
+        f"Temporal clusters (≥{CLUSTER_MIN_POINTS} pts; bridge missing + "
+        f"{CLUSTER_MAX_GAP} ns; pale = candidate ns, * = sign-flip p<0.05)"
     )
     if stab_bits:
         title += "  |  " + "; ".join(stab_bits)
@@ -2571,15 +2571,13 @@ def _plot_stats_companion(
             for x, y, lab in zip(xs, ys, labels):
                 if lab != "ns":
                     ax.text(x, y + 0.05, lab, ha="center", va="bottom", fontsize=8, color=color)
-        # mark only significant cluster spans on the -log10 panel
+        # mark cluster spans on the -log10 panel (sig stronger, candidates faint)
         for cl in st.get("cluster", {}).get("clusters", []):
-            if not cl.get("sig"):
-                continue
             ax.axvspan(
                 cl["t0"] - 0.35,
                 cl["t1"] + 0.35,
                 color=color,
-                alpha=0.12,
+                alpha=0.12 if cl.get("sig") else 0.05,
                 zorder=0,
             )
         ax.axhline(-np.log10(0.05), color="0.4", ls="--", lw=0.8)
