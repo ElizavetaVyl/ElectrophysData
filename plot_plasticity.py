@@ -2010,24 +2010,7 @@ def _plot_metric_curves(
         dtag = directions.get(key, "12")
         color = DIR_COLOR.get(dtag, COLOR_12)
         label = DIR_LABEL.get(dtag, key)
-        if SHOW_INDIVIDUAL_TRACES:
-            for s in range(mat.shape[1]):
-                y = mat[:, s]
-                ok = np.isfinite(y) & np.isfinite(times) & in_x
-                if int(ok.sum()) < 2:
-                    continue
-                ax.plot(
-                    times[ok],
-                    y[ok],
-                    color=color,
-                    alpha=0.35,
-                    lw=1.0,
-                    zorder=2,
-                    solid_capstyle="round",
-                )
-                # include individuals in y-scale so outliers are visible
-                bands_for_ylim.append((y[ok], np.zeros(int(ok.sum()))))
-        # Per-time mean±SEM; skip times with <1 (mean) / <2 (SEM) finite values
+        # Per-time mean±SEM first (under individuals), then spaghetti on top
         n_t = mat.shape[0]
         mean = np.full(n_t, np.nan, dtype=float)
         sem = np.full(n_t, np.nan, dtype=float)
@@ -2050,7 +2033,7 @@ def _plot_metric_curves(
                 mean[okm] - sem_plot,
                 mean[okm] + sem_plot,
                 color=color,
-                alpha=0.22,
+                alpha=0.18,
                 linewidth=0,
                 zorder=2,
             )
@@ -2058,12 +2041,47 @@ def _plot_metric_curves(
                 times[okm],
                 mean[okm],
                 color=color,
-                lw=1.8,
+                lw=2.2,
                 marker="o",
-                markersize=4.5,
-                zorder=3,
+                markersize=5.0,
+                zorder=5,
                 label=label,
             )
+
+        n_indiv_drawn = 0
+        if SHOW_INDIVIDUAL_TRACES:
+            # Dark gray spaghetti above the SEM band so it cannot be missed
+            for s in range(mat.shape[1]):
+                y = mat[:, s]
+                ok = np.isfinite(y) & np.isfinite(times) & in_x
+                if int(ok.sum()) < 2:
+                    continue
+                ax.plot(
+                    times[ok],
+                    y[ok],
+                    color="0.15",
+                    alpha=0.55,
+                    lw=1.15,
+                    zorder=4,
+                    solid_capstyle="round",
+                )
+                ax.plot(
+                    times[ok],
+                    y[ok],
+                    color=color,
+                    alpha=0.45,
+                    lw=0.9,
+                    zorder=4,
+                    linestyle="-",
+                )
+                bands_for_ylim.append((y[ok], np.zeros(int(ok.sum()))))
+                n_indiv_drawn += 1
+            if n_indiv_drawn and key == present[0]:
+                print(
+                    f"  individuals: drew {n_indiv_drawn} pair traces "
+                    f"on panel starting with {key} "
+                    f"(SHOW_INDIVIDUAL_TRACES={SHOW_INDIVIDUAL_TRACES})"
+                )
 
         curve_cache.append(
             {
@@ -2076,7 +2094,19 @@ def _plot_metric_curves(
         )
         handles.append(
             Line2D(
-                [0], [0], color=color, marker="o", lw=1.8, markersize=4.5, label=label
+                [0], [0], color=color, marker="o", lw=2.2, markersize=5.0, label=label
+            )
+        )
+
+    if SHOW_INDIVIDUAL_TRACES:
+        handles.append(
+            Line2D(
+                [0],
+                [0],
+                color="0.15",
+                alpha=0.7,
+                lw=1.15,
+                label="individual pairs",
             )
         )
 
