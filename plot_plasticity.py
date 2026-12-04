@@ -98,6 +98,10 @@ _HAAS_DHPG = [{"t0": 5.0, "t1": 10.0, "label": "5–10 min"}]
 _HAAS_MEFLO = [
     {"t0": 5.0, "t1": None, "label": ">5 min", "open_left": True},
 ]
+_HAAS_TOTAL_BLOCK = [
+    {"t0": 5.0, "t1": 15.0, "label": "5–15 min"},
+    {"t0": 20.0, "t1": None, "label": "≥20 min"},
+]
 
 PLASTICITY_CATEGORIES: list[dict] = [
     {
@@ -130,7 +134,7 @@ PLASTICITY_CATEGORIES: list[dict] = [
         "label": "Tonic 6 Hz (young)",
         "sheets": ("Tonic 6 Hz (young)", "Tonic 6Hz (young)", "tonic 6 hz (young)"),
         "windows": None,
-        "haas_epochs": None,
+        "haas_epochs": _HAAS_3_20_20P,
     },
     {
         "id": "uni_tonic_all_young",
@@ -219,7 +223,7 @@ PLASTICITY_CATEGORIES: list[dict] = [
         "label": "Total Block",
         "sheets": ("Total Block", "TotalBlock", "total block"),
         "windows": _WIN_TOTAL_BLOCK,
-        "haas_epochs": None,
+        "haas_epochs": _HAAS_TOTAL_BLOCK,
     },
 ]
 DEFAULT_SHEET = PLASTICITY_CATEGORIES[0]["label"]
