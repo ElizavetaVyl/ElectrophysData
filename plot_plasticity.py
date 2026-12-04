@@ -220,6 +220,8 @@ CLUSTER_SEED = 0
 # Allow bridging small holes so one missed/ns time does not split a sustained effect.
 # Missing (untested) times always bridge; up to CLUSTER_MAX_GAP consecutive ns times also bridge.
 CLUSTER_MAX_GAP = 1
+# Drop singleton clusters (one significant time = one comparison, not a stretch).
+CLUSTER_MIN_POINTS = 2
 # Post-hoc test policy: one method for ALL post times of a curve.
 # "auto" = Shapiro on baseline pool once → Welch if normal else Mann–Whitney.
 POSTHOC_TEST = "auto"  # "auto" | "welch" | "mw"
@@ -1633,14 +1635,15 @@ def temporal_cluster_stats(
     n_perm: int | None = None,
     seed: int = CLUSTER_SEED,
     max_gap: int | None = None,
+    min_points: int | None = None,
 ) -> dict:
     """
     Epoch-free temporal cluster test on baseline-subtracted post series.
 
     For each pair: delta(t) = y(t) − mean(y at t≤0).
-    At each t>0: one-sample t on deltas across pairs.
-    Cluster = significant times bridged across missing points and up to
-    `max_gap` consecutive ns times; mass = sum |t| over sig points only.
+    At each t>0: one-sample t on deltas across pairs (raw p, no FDR).
+    Cluster = ≥ min_points significant times bridged across missing points
+    and up to `max_gap` consecutive ns times; mass = sum |t| over sig only.
     Null: sign-flip each pair's whole delta series (n_perm).
     """
     if alpha is None:
@@ -1649,6 +1652,9 @@ def temporal_cluster_stats(
         n_perm = CLUSTER_N_PERM
     if max_gap is None:
         max_gap = CLUSTER_MAX_GAP
+    if min_points is None:
+        min_points = CLUSTER_MIN_POINTS
+    min_points = max(1, int(min_points))
     times = np.asarray(times, dtype=float)
     mat = np.asarray(mat, dtype=float)
     post_idx = np.where(times > 0)[0]
@@ -1661,6 +1667,7 @@ def temporal_cluster_stats(
         "alpha": float(alpha),
         "n_perm": int(n_perm),
         "max_gap": int(max_gap),
+        "min_points": int(min_points),
         "note": "",
     }
     if len(post_idx) < 1:
@@ -1691,6 +1698,8 @@ def temporal_cluster_stats(
     obs = _contiguous_clusters(
         sig, mass, bridgeable=bridgeable, max_gap=int(max_gap)
     )
+    # Keep only stretches with enough significant times (≥2 by default)
+    obs = [c for c in obs if int(np.sum(sig[c[0] : c[1]])) >= min_points]
 
     rng = np.random.default_rng(seed)
     null_max = np.zeros(int(n_perm), dtype=float)
@@ -1707,12 +1716,14 @@ def temporal_cluster_stats(
                 continue
             tested_p[k] = True
             ts[k], ps[k] = _one_sample_t_p(x)
+        sig_p = tested_p & (ps < alpha)
         cl = _contiguous_clusters(
-            tested_p & (ps < alpha),
+            sig_p,
             np.abs(ts),
             bridgeable=~tested_p,
             max_gap=int(max_gap),
         )
+        cl = [c for c in cl if int(np.sum(sig_p[c[0] : c[1]])) >= min_points]
         null_max[b] = max((c[2] for c in cl), default=0.0)
 
     clusters = []
@@ -1742,7 +1753,11 @@ def temporal_cluster_stats(
         "alpha": float(alpha),
         "n_perm": int(n_perm),
         "max_gap": int(max_gap),
-        "note": f"OK (bridge missing; max_gap={max_gap} ns)",
+        "min_points": int(min_points),
+        "note": (
+            f"OK (bridge missing; max_gap={max_gap} ns; "
+            f"min_points={min_points})"
+        ),
     }
 
 
@@ -2096,7 +2111,7 @@ def _plot_cluster_strip(
         ax.text(
             0.5,
             0.5,
-            "no clusters (no consecutive raw p<0.05)",
+            f"no clusters (≥{CLUSTER_MIN_POINTS} times with raw p<0.05)",
             ha="center",
             va="center",
             transform=ax.transAxes,
@@ -2122,7 +2137,10 @@ def _plot_cluster_strip(
             stab_bits.append(
                 f"{lab} baseline DRIFT {format_p(bs.get('omnibus_p'))}"
             )
-    title = "Temporal clusters (bridge missing + 1 ns; * = sig.)"
+    title = (
+        f"Temporal clusters (≥{CLUSTER_MIN_POINTS} pts, bridge missing + "
+        f"{CLUSTER_MAX_GAP} ns; pale = ns perm-p, * = sig.)"
+    )
     if stab_bits:
         title += "  |  " + "; ".join(stab_bits)
     ax.set_title(title, fontsize=8, color="0.25", loc="left")
@@ -2277,8 +2295,10 @@ def _stats_lines_for_keys(
         "2) Omnibus over all time (LMM / cluster-OLS / KW).",
         "3) Post-hoc each t>0 vs pooled baseline — ONE test per curve; "
         "stars on plot = FDR (raw/Holm in table).",
-        "4) Temporal CLUSTER: sig times bridged across missing + up to "
-        f"{CLUSTER_MAX_GAP} ns gap; cluster-p via sign-flip.",
+        "4) Temporal CLUSTER: first delta=y−baseline, then raw one-sample t "
+        f"(no FDR) at each t>0; ≥{CLUSTER_MIN_POINTS} sig times bridged "
+        f"across missing + up to {CLUSTER_MAX_GAP} ns; cluster-p = sign-flip "
+        "(how often a cluster this strong appears by chance).",
         "5) AUC signed + pos-only (potentiation) + neg-only (depression); "
         "Wilcoxon vs 0.",
         f"Stars on main plot: --p-adjust={P_ADJUST_METHOD!r}"
