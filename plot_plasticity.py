@@ -2375,39 +2375,77 @@ def _plot_auc_strip(ax, keys: list[str], data: dict, stats_by_key: dict[str, dic
         error_kw={"lw": 0.9},
     )
 
-    def _annotate(xs, means, sems, ps, stars):
+    def _compact_auc_p(p, star) -> str:
+        """Short label so three bars per direction do not pile up."""
+        if p is None or not np.isfinite(float(p)):
+            return ""
+        p = float(p)
+        if star and star != "ns":
+            # stars alone are enough when significant
+            return str(star)
+        if p < 0.001:
+            return "<.001"
+        return f"{p:.2f}"
+
+    def _annotate(xs, means, sems, ps, stars, *, series: int):
+        # series 0/1/2 → slight vertical stagger so neighbouring bars do not overlap
         finite = [abs(m) + abs(s) for m, s in zip(means, sems) if np.isfinite(m)]
         y_span = max(finite) if finite else 0.05
         y_span = max(y_span, 0.05)
+        stagger = (series - 1) * 0.06 * y_span  # -0.06, 0, +0.06 of span
         for xi, m, s, p, star in zip(xs, means, sems, ps, stars):
             if not np.isfinite(m):
                 continue
-            y_txt = m + (s if m >= 0 else -s)
-            off = 0.1 * y_span if m >= 0 else -0.1 * y_span
+            txt = _compact_auc_p(p, star)
+            if not txt:
+                continue
+            y_err = m + (s if m >= 0 else -s)
+            # keep labels outside the bar tip; stagger sideways series vertically
+            if m >= 0:
+                y_txt = y_err + 0.08 * y_span + max(0.0, stagger)
+                va = "bottom"
+            else:
+                y_txt = y_err - 0.08 * y_span + min(0.0, stagger)
+                va = "top"
             ax.text(
                 xi,
-                y_txt + off,
-                f"{format_p(p)}" + (f" {star}" if star and star != "ns" else ""),
+                y_txt,
+                txt,
                 ha="center",
-                va="bottom" if m >= 0 else "top",
-                fontsize=6.5,
+                va=va,
+                fontsize=7,
+                fontweight="bold" if star and star != "ns" else "normal",
                 color="0.15",
+                rotation=90,
+                clip_on=False,
             )
 
-    _annotate(x - width, m_s, s_s, p_s, st_s)
-    _annotate(x, m_p, s_p, p_p, st_p)
-    _annotate(x + width, m_n, s_n, p_n, st_n)
+    _annotate(x - width, m_s, s_s, p_s, st_s, series=0)
+    _annotate(x, m_p, s_p, p_p, st_p, series=1)
+    _annotate(x + width, m_n, s_n, p_n, st_n, series=2)
+
+    # pad y so rotated labels fit
+    y0, y1 = ax.get_ylim()
+    pad = 0.22 * max(abs(y0), abs(y1), 0.05)
+    ax.set_ylim(y0 - pad, y1 + pad)
 
     ax.set_xticks(x)
     ax.set_xticklabels(labs, fontsize=8)
     ax.set_ylabel("AUC\n(norm·min)", fontsize=8)
     ax.set_title(
-        r"AUC $(y-\mathrm{baseline})$, $t>0$: signed · pos-only (potentiation) · neg-only (depression)",
+        r"AUC $(y-\mathrm{baseline})$, $t>0$: signed · pos-only · neg-only "
+        r"(labels: * / p; ns shown as p value)",
         fontsize=8,
         color="0.25",
         loc="left",
     )
-    ax.legend(frameon=False, fontsize=7, loc="best", ncol=3)
+    ax.legend(
+        frameon=False,
+        fontsize=7,
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.28),
+        ncol=3,
+    )
     style_pub_ax(ax)
 
 
@@ -2709,7 +2747,7 @@ def plot_plasticity_figures(
             fig_w = 5.4 * n_panels + 0.6
             fig = plt.figure(figsize=(fig_w, 7.4), constrained_layout=True)
             gs = fig.add_gridspec(
-                3, n_panels, height_ratios=[3.2, 0.95, 1.25], hspace=0.22
+                3, n_panels, height_ratios=[3.2, 0.95, 1.55], hspace=0.28
             )
             for col, group in enumerate(panels):
                 ax = fig.add_subplot(gs[0, col])
