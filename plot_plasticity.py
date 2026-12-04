@@ -1219,14 +1219,16 @@ def load_alternating_sheet(
     }
 
 
-def dump_loaded_metrics_csv(data: dict, out_dir: Path) -> Path:
+def dump_loaded_metrics_csv(data: dict, out_dir: Path) -> Path | None:
     """
     Write long-format CSV of everything loaded from Excel (for hand-check).
-    Columns: time, pair_id, metric, value
+    Columns: time, pair_id, metric, value.
+
+    If the file is locked (open in Excel → PermissionError), try a few
+    alternate names; never abort the plotting run.
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / "00_loaded_metrics_debug.csv"
     times = np.asarray(data["times"], dtype=float)
     pair_ids = list(data.get("pair_ids") or [])
     rows = []
@@ -1246,9 +1248,31 @@ def dump_loaded_metrics_csv(data: dict, out_dir: Path) -> Path:
                         "value": float(v),
                     }
                 )
-    pd.DataFrame(rows).to_csv(path, index=False)
-    print(f"Debug CSV (check vs Excel): {path}")
-    return path
+    df = pd.DataFrame(rows)
+    candidates = [
+        out_dir / "00_loaded_metrics_debug.csv",
+        out_dir / "00_loaded_metrics_debug_new.csv",
+        out_dir / "00_loaded_metrics_debug_2.csv",
+    ]
+    last_err: Exception | None = None
+    for path in candidates:
+        try:
+            df.to_csv(path, index=False)
+            print(f"Debug CSV (check vs Excel): {path}")
+            return path
+        except PermissionError as exc:
+            last_err = exc
+            print(f"  (locked, skip {path.name})")
+            continue
+        except OSError as exc:
+            last_err = exc
+            print(f"  (could not write {path.name}: {exc})")
+            continue
+    print(
+        "Warning: could not write debug CSV "
+        f"(file open in Excel?). Continuing without it. ({last_err})"
+    )
+    return None
 
 
 # ---------------------------------------------------------------------------
