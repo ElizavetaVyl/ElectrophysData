@@ -29,7 +29,7 @@ Stim/drug windows shaded per category (μM labels); AUC includes pos-only
 
 CLI:
   python plot_plasticity.py --folder PATH
-  python plot_plasticity.py --folder PATH --sheets all
+  python plot_plasticity.py --folder PATH --sheets all --figures cc_gj,rin_em
   python plot_plasticity.py --folder PATH --sheet alt_young,dhpg_old
   python plot_plasticity.py --folder PATH --list-sheets
   python plot_plasticity.py --folder PATH --omnibus
@@ -194,10 +194,13 @@ DEFAULT_SHEET = PLASTICITY_CATEGORIES[0]["label"]
 # Backward-compatible alias list (first category)
 SHEET_ALIASES = PLASTICITY_CATEGORIES[0]["sheets"]
 
-# Preferred baseline axis starts (minutes); use the earliest with n ≥ 3.
-BASELINE_START_CANDIDATES = (-12.0, -9.0)
-MIN_N_FOR_AXIS_START = 3
+# X-axis starts at the earliest time with n ≥ this many finite samples.
+MIN_N_FOR_AXIS_START = 2
 MIN_N_FOR_TEST = 3
+# Y-axis: adaptive from mean±SEM (covers potentiation); still includes 0 and 1.
+Y_PAD_FRAC = 0.08
+Y_MIN_FLOOR = 0.0
+Y_MAX_DEFAULT = 1.5  # used only when data are empty / flat
 SHAPIRO_ALPHA = 0.05
 # Multiple-testing for stars on the plot: "none" | "fdr" | "holm"
 # Default FDR on the time-course (not raw — raw is only in *_stats).
@@ -221,9 +224,9 @@ CLUSTER_MAX_GAP = 1
 # "auto" = Shapiro on baseline pool once → Welch if normal else Mann–Whitney.
 POSTHOC_TEST = "auto"  # "auto" | "welch" | "mw"
 
-# Direction colours (aligned with general-properties warm→purple palette)
-COLOR_12 = "#D84315"
-COLOR_21 = "#8E24AA"
+# Direction colours (not red/purple): teal vs amber — distinct on screen/print
+COLOR_12 = "#0F766E"  # teal  — 1→2 / cell 1
+COLOR_21 = "#B45309"  # amber — 2→1 / cell 2
 COLOR_MEAN = "0.15"
 COLOR_N = "0.45"
 BASELINE_SPAN = (0.92, 0.92, 0.92, 0.55)
@@ -369,36 +372,52 @@ DIR_LABEL = {
     "ch2": "cell 2",
 }
 
-# Figure layouts: list of (outfile, title, list of panel groups)
-# Each panel group = list of metric keys drawn together on one axes
-# (outfile, title_template with {sheet}, panel groups)
-FIGURE_LAYOUTS: list[tuple[str, str, list[list[str]]]] = [
-    (
-        "01_CC_Gj_vs_time.png",
-        r"Coupling vs time ({sheet})",
-        [["CC12", "CC21"], ["Gj12", "Gj21"]],
-    ),
-    (
-        "02_Rin_Em_vs_time.png",
-        r"$R_{in}$ / $E_m$ vs time ({sheet})",
-        [["Rin0", "Rin2"], ["Vm0", "Vm2"]],
-    ),
-    (
-        "03_spike_spikelet_amp_vs_time.png",
-        r"Spike / spikelet amplitude vs time ({sheet})",
-        [["Spike12", "Spike21"], ["Spikelet12", "Spikelet21"]],
-    ),
-    (
-        "04_amp_ratio_vs_time.png",
-        r"$CC_a$ (amp. ratio) vs time ({sheet})",
-        [["Ratio12", "Ratio21"]],
-    ),
-    (
-        "05_delays_vs_time.png",
-        r"Onset / peak delay vs time ({sheet})",
-        [["Onset12", "Onset21"], ["Peak12", "Peak21"]],
-    ),
+# Figure layouts for the second-step picker (after sheets).
+# id / short label shown in UI; outfile / title / panels used for plotting.
+FIGURE_LAYOUTS: list[dict] = [
+    {
+        "id": "cc_gj",
+        "label": "CC / Gj",
+        "outfile": "01_CC_Gj_vs_time.png",
+        "title": r"Coupling vs time ({sheet})",
+        "panels": [["CC12", "CC21"], ["Gj12", "Gj21"]],
+    },
+    {
+        "id": "rin_em",
+        "label": "Rin / Em",
+        "outfile": "02_Rin_Em_vs_time.png",
+        "title": r"$R_{in}$ / $E_m$ vs time ({sheet})",
+        "panels": [["Rin0", "Rin2"], ["Vm0", "Vm2"]],
+    },
+    {
+        "id": "spike_amp",
+        "label": "Spike / spikelet amp",
+        "outfile": "03_spike_spikelet_amp_vs_time.png",
+        "title": r"Spike / spikelet amplitude vs time ({sheet})",
+        "panels": [["Spike12", "Spike21"], ["Spikelet12", "Spikelet21"]],
+    },
+    {
+        "id": "amp_ratio",
+        "label": "CCa (amp. ratio)",
+        "outfile": "04_amp_ratio_vs_time.png",
+        "title": r"$CC_a$ (amp. ratio) vs time ({sheet})",
+        "panels": [["Ratio12", "Ratio21"]],
+    },
+    {
+        "id": "delays",
+        "label": "Onset / peak delay",
+        "outfile": "05_delays_vs_time.png",
+        "title": r"Onset / peak delay vs time ({sheet})",
+        "panels": [["Onset12", "Onset21"], ["Peak12", "Peak21"]],
+    },
 ]
+
+
+def figure_layout_by_id(fid: str) -> dict | None:
+    for layout in FIGURE_LAYOUTS:
+        if layout["id"] == fid:
+            return layout
+    return None
 
 
 def _slugify_sheet(name: str) -> str:
@@ -698,6 +717,148 @@ def ask_which_sheets(
     except Exception as exc:
         print(f"Sheet selection window unavailable ({exc}); using console prompt.")
         return _ask_sheets_console(catalog, out_dir)
+
+
+def _ask_figures_tk() -> list[str] | None:
+    """Checkbox window for which figure groups to build."""
+    import tkinter as tk
+    from tkinter import ttk
+
+    root = tk.Tk()
+    root.title("Select plasticity figures / metrics")
+    root.geometry("520x420")
+    root.minsize(420, 320)
+
+    frm = ttk.Frame(root, padding=10)
+    frm.pack(fill=tk.BOTH, expand=True)
+    ttk.Label(
+        frm,
+        text=(
+            "Choose which metric groups to plot for the selected sheets.\n"
+            "Each group becomes one multi-panel figure."
+        ),
+        justify=tk.LEFT,
+    ).pack(anchor=tk.W, pady=(0, 8))
+
+    vars_by_id: dict[str, tk.BooleanVar] = {}
+    for layout in FIGURE_LAYOUTS:
+        var = tk.BooleanVar(value=True)
+        vars_by_id[layout["id"]] = var
+        keys = ", ".join(k for group in layout["panels"] for k in group)
+        ttk.Checkbutton(
+            frm,
+            text=f"{layout['label']}  ({keys})",
+            variable=var,
+        ).pack(anchor=tk.W, pady=2)
+
+    result: dict[str, list[str] | None] = {"ids": None}
+
+    def _select_all(val: bool):
+        for v in vars_by_id.values():
+            v.set(val)
+
+    def _ok():
+        result["ids"] = [fid for fid, v in vars_by_id.items() if v.get()]
+        root.destroy()
+
+    def _cancel():
+        result["ids"] = None
+        root.destroy()
+
+    btns = ttk.Frame(root, padding=10)
+    btns.pack(fill=tk.X)
+    ttk.Button(btns, text="Select all", command=lambda: _select_all(True)).pack(
+        side=tk.LEFT, padx=4
+    )
+    ttk.Button(btns, text="Clear", command=lambda: _select_all(False)).pack(
+        side=tk.LEFT, padx=4
+    )
+    ttk.Button(btns, text="Cancel", command=_cancel).pack(side=tk.RIGHT, padx=4)
+    ttk.Button(btns, text="OK", command=_ok).pack(side=tk.RIGHT, padx=4)
+    root.protocol("WM_DELETE_WINDOW", _cancel)
+    root.mainloop()
+    return result["ids"]
+
+
+def _ask_figures_console() -> list[str] | None:
+    print("\nSelect figure / metric groups to plot.")
+    print("  all   — all groups")
+    print("  none / empty — cancel")
+    print("  e.g. 1,2 or cc_gj,rin_em\n")
+    for i, layout in enumerate(FIGURE_LAYOUTS, start=1):
+        keys = ", ".join(k for group in layout["panels"] for k in group)
+        print(f"  {i:2d}. {layout['id']:12s}  {layout['label']}  [{keys}]")
+    raw = input("\nIDs or numbers > ").strip()
+    if not raw:
+        return None
+    if raw.lower() in {"all", "*"}:
+        return [layout["id"] for layout in FIGURE_LAYOUTS]
+    if raw.lower() in {"none", "cancel", "q"}:
+        return None
+    tokens = [
+        t.strip()
+        for t in raw.replace(";", ",").replace(" ", ",").split(",")
+        if t.strip()
+    ]
+    id_set = {layout["id"] for layout in FIGURE_LAYOUTS}
+    id_by_num = {str(i): layout["id"] for i, layout in enumerate(FIGURE_LAYOUTS, start=1)}
+    label_to_id = {layout["label"].lower(): layout["id"] for layout in FIGURE_LAYOUTS}
+    selected: list[str] = []
+    for t in tokens:
+        tl = t.lower()
+        if t in id_set:
+            selected.append(t)
+        elif tl in label_to_id:
+            selected.append(label_to_id[tl])
+        elif t in id_by_num:
+            selected.append(id_by_num[t])
+        else:
+            print(f"  Unknown: {t}")
+    order = [layout["id"] for layout in FIGURE_LAYOUTS]
+    return [fid for fid in order if fid in set(selected)]
+
+
+def ask_which_figures(cli_figures: str | None = None) -> list[str] | None:
+    """
+    Return selected figure-layout ids.
+    cli_figures: 'all', comma-separated ids/labels/numbers, or None → GUI/console.
+    """
+    if cli_figures is not None:
+        raw = cli_figures.strip()
+        if raw.lower() in {"all", "*"}:
+            return [layout["id"] for layout in FIGURE_LAYOUTS]
+        tokens = [
+            t.strip()
+            for t in raw.replace(";", ",").split(",")
+            if t.strip()
+        ]
+        id_set = {layout["id"] for layout in FIGURE_LAYOUTS}
+        id_by_num = {
+            str(i): layout["id"] for i, layout in enumerate(FIGURE_LAYOUTS, start=1)
+        }
+        label_to_id = {
+            layout["label"].lower(): layout["id"] for layout in FIGURE_LAYOUTS
+        }
+        selected: list[str] = []
+        for t in tokens:
+            tl = t.lower()
+            if t in id_set:
+                selected.append(t)
+            elif tl in label_to_id:
+                selected.append(label_to_id[tl])
+            elif t in id_by_num:
+                selected.append(id_by_num[t])
+            else:
+                print(f"Unknown figure group: {t}")
+                sys.exit(1)
+        order = [layout["id"] for layout in FIGURE_LAYOUTS]
+        return [fid for fid in order if fid in set(selected)]
+
+    try:
+        return _ask_figures_tk()
+    except Exception as exc:
+        print(f"Figure selection window unavailable ({exc}); using console prompt.")
+        return _ask_figures_console()
 
 
 def ask_data_folder(cli_folder: str | None = None) -> Path:
@@ -1026,24 +1187,20 @@ def _n_at_times(mat: np.ndarray) -> np.ndarray:
 
 
 def choose_axis_t_min(times: np.ndarray, n_at_t: np.ndarray) -> float:
-    """
-    Prefer -12, then -9, if that time exists with n ≥ 3; else earliest t with n≥3;
-    else min(times).
-    """
+    """Earliest time with n ≥ MIN_N_FOR_AXIS_START (default 2); else min(times)."""
     times = np.asarray(times, dtype=float)
     n_at_t = np.asarray(n_at_t, dtype=int)
-    for cand in BASELINE_START_CANDIDATES:
-        hit = np.where(np.isclose(times, cand, atol=0.05))[0]
-        if len(hit) and int(n_at_t[hit[0]]) >= MIN_N_FOR_AXIS_START:
-            return float(cand)
     ok = np.where(n_at_t >= MIN_N_FOR_AXIS_START)[0]
+    if len(ok):
+        return float(np.min(times[ok]))
+    ok = np.where(n_at_t >= 1)[0]
     if len(ok):
         return float(np.min(times[ok]))
     return float(np.nanmin(times))
 
 
 def choose_axis_t_max(times: np.ndarray, n_at_t: np.ndarray) -> float:
-    """Last time with n ≥ 2 (n not 0 and not 1); else last with n ≥ 1; else max(t)."""
+    """Last time with n ≥ 2; else last with n ≥ 1; else max(t)."""
     times = np.asarray(times, dtype=float)
     n_at_t = np.asarray(n_at_t, dtype=int)
     ok = np.where(n_at_t >= 2)[0]
@@ -1053,6 +1210,63 @@ def choose_axis_t_max(times: np.ndarray, n_at_t: np.ndarray) -> float:
     if len(ok):
         return float(times[ok[-1]])
     return float(np.nanmax(times))
+
+
+def nice_time_ticks(t_min: float, t_max: float, step: float = 5.0) -> np.ndarray:
+    """Readable x ticks at multiples of `step` (e.g. …, −5, 0, 5, 10, …), always include 0 if in range."""
+    if not np.isfinite(t_min) or not np.isfinite(t_max) or t_max < t_min:
+        return np.array([0.0])
+    lo = np.floor(t_min / step) * step
+    hi = np.ceil(t_max / step) * step
+    ticks = np.arange(lo, hi + 0.5 * step, step, dtype=float)
+    # keep ticks that sit inside [t_min, t_max] with a small pad, plus endpoints if helpful
+    ticks = ticks[(ticks >= t_min - 1e-9) & (ticks <= t_max + 1e-9)]
+    if ticks.size == 0:
+        ticks = np.array([t_min, t_max], dtype=float)
+    return ticks
+
+
+def choose_ylim_from_bands(
+    means_sems: list[tuple[np.ndarray, np.ndarray]],
+    *,
+    include_one: bool = True,
+) -> tuple[float, float]:
+    """
+    Adaptive y-limits from mean±SEM bands so potentiation is not clipped.
+    Always includes 0 (floor) and usually 1.0; pads by Y_PAD_FRAC of the span.
+    """
+    lows: list[float] = []
+    highs: list[float] = []
+    for mean, sem in means_sems:
+        m = np.asarray(mean, dtype=float)
+        s = np.asarray(sem, dtype=float)
+        ok = np.isfinite(m)
+        if not ok.any():
+            continue
+        s_ok = np.where(np.isfinite(s[ok]), s[ok], 0.0)
+        lows.append(float(np.nanmin(m[ok] - s_ok)))
+        highs.append(float(np.nanmax(m[ok] + s_ok)))
+    if not highs:
+        return float(Y_MIN_FLOOR), float(Y_MAX_DEFAULT)
+    y0 = min(lows)
+    y1 = max(highs)
+    if include_one:
+        y0 = min(y0, 1.0)
+        y1 = max(y1, 1.0)
+    y0 = min(y0, Y_MIN_FLOOR)
+    # room for FDR stars near the top (~8% of span or at least 0.12)
+    span = max(y1 - y0, 0.2)
+    pad = max(Y_PAD_FRAC * span, 0.08)
+    star_room = max(0.12, 0.10 * span)
+    y_min = y0 - pad
+    y_max = y1 + pad + star_room
+    # keep a modest floor so tiny noise doesn't squash the view
+    if y_min > Y_MIN_FLOOR:
+        y_min = Y_MIN_FLOOR
+    if y_max < Y_MAX_DEFAULT and y1 <= Y_MAX_DEFAULT:
+        # depression-only / flat around 1 → keep familiar 0–1.5
+        y_max = max(y_max, Y_MAX_DEFAULT)
+    return float(y_min), float(y_max)
 
 
 # ---------------------------------------------------------------------------
@@ -1677,6 +1891,10 @@ def _plot_metric_curves(
     ax.axhline(1.0, color="0.35", lw=1.0, ls=":", zorder=1)
 
     handles = []
+    curve_cache: list[dict] = []
+    in_x = (times >= t_min - 1e-9) & (times <= t_max + 1e-9)
+    bands_for_ylim: list[tuple[np.ndarray, np.ndarray]] = []
+
     for key in present:
         mat = metrics[key]
         dtag = directions.get(key, "12")
@@ -1692,7 +1910,6 @@ def _plot_metric_curves(
                     times[ok], y[ok], color=color, alpha=0.18, lw=0.7, zorder=2
                 )
         # Per-time mean±SEM; skip times with <1 (mean) / <2 (SEM) finite values
-        # (empty Excel cells → NaN; avoids "Mean of empty slice" / SmallSampleWarning)
         n_t = mat.shape[0]
         mean = np.full(n_t, np.nan, dtype=float)
         sem = np.full(n_t, np.nan, dtype=float)
@@ -1706,9 +1923,9 @@ def _plot_metric_curves(
                 sem[ti] = float(stats.sem(vals))
             else:
                 sem[ti] = 0.0
-        in_x = (times >= t_min - 1e-9) & (times <= t_max + 1e-9)
         okm = np.isfinite(mean) & in_x
         if okm.any():
+            bands_for_ylim.append((mean[okm], sem[okm]))
             sem_plot = np.where(np.isfinite(sem[okm]), sem[okm], 0.0)
             ax.fill_between(
                 times[okm],
@@ -1730,10 +1947,45 @@ def _plot_metric_curves(
                 label=label,
             )
 
-        if SHOW_POINTWISE_STARS:
+        curve_cache.append(
+            {
+                "key": key,
+                "dtag": dtag,
+                "color": color,
+                "mean": mean,
+                "label": label,
+            }
+        )
+        handles.append(
+            Line2D(
+                [0], [0], color=color, marker="o", lw=1.8, markersize=4.5, label=label
+            )
+        )
+
+    y_min, y_max = choose_ylim_from_bands(bands_for_ylim)
+    ax.set_ylim(y_min, y_max)
+    ax.set_xlim(t_min - 0.3, t_max + 0.3)
+    show_ticks = nice_time_ticks(t_min, t_max, step=5.0)
+    ax.set_xticks(show_ticks)
+    ax.set_xticklabels([f"{t:g}" for t in show_ticks], fontsize=8)
+    ax.tick_params(axis="x", pad=2)
+    ax.set_xlabel("Time [min]", labelpad=10)
+    ax.set_ylabel(_family_ylabel(present[0], ylabels, present))
+    legend_handles = list(win_handles) + list(handles)
+    ax.legend(handles=legend_handles, frameon=False, fontsize=8, loc="upper right")
+    style_pub_ax(ax)
+
+    if SHOW_POINTWISE_STARS:
+        y_span = max(y_max - y_min, 0.2)
+        for curve in curve_cache:
+            key = curve["key"]
+            if key not in stats_by_key:
+                continue
             st = stats_by_key[key]
-            # Stars sit near the top of [0, 1.5], stacked by direction
-            star_y = 1.40 if dtag in ("12", "ch0") else 1.30
+            dtag = curve["dtag"]
+            # Stars near the top of the adaptive axis, stacked by direction
+            star_y = y_max - (0.06 if dtag in ("12", "ch0") else 0.12) * y_span
+            mean = curve["mean"]
             for i, t in enumerate(times):
                 if t <= 0 or not in_x[i]:
                     continue
@@ -1748,46 +2000,20 @@ def _plot_metric_curves(
                     va="center",
                     fontsize=9,
                     fontweight="bold",
-                    color=color,
+                    color=curve["color"],
                     zorder=5,
                     clip_on=False,
                 )
 
-        handles.append(
-            Line2D(
-                [0], [0], color=color, marker="o", lw=1.8, markersize=4.5, label=label
-            )
-        )
-
-    ax.set_ylim(0.0, 1.5)
-    ax.set_xlim(t_min - 0.3, t_max + 0.3)
-    tick_t = times[(times >= t_min - 1e-9) & (times <= t_max + 1e-9)]
-    # sparse tick labels if many times
-    if len(tick_t) > 12:
-        step = int(np.ceil(len(tick_t) / 10))
-        show = tick_t[::step]
-        if tick_t[-1] not in show:
-            show = np.append(show, tick_t[-1])
-        ax.set_xticks(show)
-        ax.set_xticklabels([f"{t:g}" for t in show], fontsize=8)
-    else:
-        ax.set_xticks(tick_t)
-        ax.set_xticklabels([f"{t:g}" for t in tick_t], fontsize=8)
-    ax.tick_params(axis="x", pad=2)
-    ax.set_xlabel("Time [min]", labelpad=10)
-    ax.set_ylabel(_family_ylabel(present[0], ylabels, present))
-    legend_handles = list(win_handles) + list(handles)
-    ax.legend(handles=legend_handles, frameon=False, fontsize=8, loc="upper right")
-    style_pub_ax(ax)
-
     if show_n:
-        # n just above the x-axis (inside axes), clear of tick labels below the spine
+        # n just above the x-axis (inside axes)
+        n_y = y_min + 0.04 * max(y_max - y_min, 0.2)
         for t, n in zip(times, n_at_t):
             if t < t_min - 1e-9 or t > t_max + 1e-9 or int(n) <= 0:
                 continue
             ax.text(
                 t,
-                0.06,
+                n_y,
                 str(int(n)),
                 ha="center",
                 va="bottom",
@@ -1796,7 +2022,7 @@ def _plot_metric_curves(
                 zorder=4,
             )
 
-    return {"t_min": t_min, "t_max": t_max, "present": present}
+    return {"t_min": t_min, "t_max": t_max, "present": present, "y_min": y_min, "y_max": y_max}
 
 
 def _plot_cluster_strip(
@@ -2221,7 +2447,9 @@ def _plot_stats_companion(
     savefig(fig, out_dir, f"{stem}_stats.png")
 
 
-def plot_plasticity_figures(data: dict, out_dir: Path):
+def plot_plasticity_figures(
+    data: dict, out_dir: Path, figure_ids: list[str] | None = None
+):
     times = np.asarray(data["times"], dtype=float)
     sheet = data.get("sheet", DEFAULT_SHEET)
     sheet_label = data.get("category_label", sheet)
@@ -2248,6 +2476,20 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
         + "; cluster + AUC (signed/pos/neg) always computed; companion *_stats.png."
     )
 
+    if figure_ids is None:
+        layouts = list(FIGURE_LAYOUTS)
+    else:
+        layouts = []
+        for fid in figure_ids:
+            layout = figure_layout_by_id(fid)
+            if layout is None:
+                print(f"  skip unknown figure id: {fid}")
+                continue
+            layouts.append(layout)
+    if not layouts:
+        print("  No figure groups selected.")
+        return
+
     with plt.rc_context(
         {
             "font.family": "sans-serif",
@@ -2255,8 +2497,10 @@ def plot_plasticity_figures(data: dict, out_dir: Path):
             "axes.unicode_minus": False,
         }
     ):
-        for outfile, title_tmpl, panels in FIGURE_LAYOUTS:
-            title = title_tmpl.replace("{sheet}", sheet_label)
+        for layout in layouts:
+            outfile = layout["outfile"]
+            title = layout["title"].replace("{sheet}", sheet_label)
+            panels = layout["panels"]
             keys_needed = [k for group in panels for k in group]
             present_keys = [k for k in keys_needed if k in data["metrics"]]
             if not present_keys:
@@ -2370,6 +2614,17 @@ def parse_args():
         help="List configured categories and which are present in the Excel; exit",
     )
     p.add_argument(
+        "--figures",
+        "--metrics",
+        dest="figures",
+        default=None,
+        help=(
+            "Figure groups to plot: 'all', or comma-separated ids "
+            "(cc_gj, rin_em, spike_amp, amp_ratio, delays). "
+            "If omitted: selection window after sheets."
+        ),
+    )
+    p.add_argument(
         "--p-adjust",
         choices=("none", "fdr", "holm"),
         default=None,
@@ -2460,6 +2715,21 @@ def main():
         print("Nothing selected — no figures generated.")
         return
 
+    figure_ids = ask_which_figures(cli_figures=args.figures)
+    if figure_ids is None:
+        print("Cancelled — no figures generated.")
+        return
+    if not figure_ids:
+        print("No figure groups selected — nothing to plot.")
+        return
+    print(
+        f"\nFigure groups: "
+        + ", ".join(
+            figure_layout_by_id(fid)["label"]  # type: ignore[index]
+            for fid in figure_ids
+        )
+    )
+
     print(f"\nGenerating {len(selected)} categor(y/ies): {', '.join(selected)}")
     for cid in selected:
         cat = category_by_id(cid)
@@ -2480,7 +2750,7 @@ def main():
             continue
         sheet_out = out_root / _slugify_sheet(data["sheet"])
         sheet_out.mkdir(parents=True, exist_ok=True)
-        plot_plasticity_figures(data, sheet_out)
+        plot_plasticity_figures(data, sheet_out, figure_ids=figure_ids)
         print(f"  Saved under: {sheet_out}")
 
     print("\nDone. Figures are in:", out_root)
