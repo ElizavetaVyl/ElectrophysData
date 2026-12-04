@@ -1550,10 +1550,26 @@ def _epoch_time_mask(
     return m
 
 
+def _haas_epoch_span_text(ep: dict) -> str:
+    """Human-readable time span, e.g. '3–20 min' or '>5 min → end'."""
+    t0 = float(ep.get("t0", 0.0))
+    t1 = ep.get("t1")
+    open_left = bool(ep.get("open_left", False))
+    if open_left:
+        left = f">{t0:g}"
+    else:
+        left = f"{t0:g}"
+    if t1 is None:
+        return f"{left} min → end" if open_left else f"≥{t0:g} min"
+    return f"{left}–{float(t1):g} min"
+
+
 def haas_epoch_stats(
     mat: np.ndarray,
     times: np.ndarray,
     epochs: list[dict] | None,
+    *,
+    adjust: str | None = None,
 ) -> dict:
     """
     Haas-style epoch summary (predefined windows).
@@ -1561,11 +1577,16 @@ def haas_epoch_stats(
     For each pair and each epoch:
       delta = mean(y in epoch) − that pair's baseline mean
     Then Wilcoxon signed-rank of those deltas vs 0 (two-sided).
-    Same per-pair delta idea as AUC / clusters, but one mean per window.
+
+    If several epochs are defined for the metric, p-values are FDR-adjusted
+    across those epochs (same default as the time-course stars). With one
+    epoch, FDR leaves p unchanged.
     """
+    if adjust is None:
+        adjust = P_ADJUST_METHOD
     times = np.asarray(times, dtype=float)
     mat = np.asarray(mat, dtype=float)
-    out: dict = {"epochs": [], "note": "n/a"}
+    out: dict = {"epochs": [], "note": "n/a", "adjust": "none"}
     if not epochs:
         out["note"] = "no Haas epochs defined for this category"
         return out
@@ -1594,6 +1615,9 @@ def haas_epoch_stats(
         x = deltas[np.isfinite(deltas)]
         block = {
             "label": label,
+            "span": _haas_epoch_span_text(
+                {"t0": t0, "t1": t1_f, "open_left": open_left}
+            ),
             "t0": t0,
             "t1": t1_f,
             "open_left": open_left,
@@ -1601,7 +1625,10 @@ def haas_epoch_stats(
             "n": int(len(x)),
             "mean": float("nan"),
             "sem": float("nan"),
-            "p": float("nan"),
+            "p_raw": float("nan"),
+            "p_fdr": float("nan"),
+            "p_holm": float("nan"),
+            "p": float("nan"),  # p used for stars / labels (after adjust)
             "test": "n/a",
             "stars": "ns",
             "deltas": deltas,
@@ -1610,25 +1637,50 @@ def haas_epoch_stats(
             block["mean"] = float(np.mean(x))
             block["sem"] = float(stats.sem(x)) if len(x) >= 2 else 0.0
             if np.allclose(x, 0.0):
-                block["p"] = 1.0
+                block["p_raw"] = 1.0
                 block["test"] = "Wilcoxon vs 0"
             else:
                 try:
                     res = stats.wilcoxon(
                         x, alternative="two-sided", zero_method="wilcox"
                     )
-                    block["p"] = float(res.pvalue)
+                    block["p_raw"] = float(res.pvalue)
                     block["test"] = "Wilcoxon vs 0"
                 except Exception:
                     res = stats.ttest_1samp(x, popmean=0.0)
-                    block["p"] = float(res.pvalue)
+                    block["p_raw"] = float(res.pvalue)
                     block["test"] = "t-test vs 0"
-            block["stars"] = p_to_stars(block["p"])
         results.append(block)
 
+    # FDR / Holm across epochs of this metric (m=1 → unchanged)
+    raw_list: list[float | None] = [
+        (float(b["p_raw"]) if np.isfinite(b["p_raw"]) else None) for b in results
+    ]
+    adj_fdr = _bh_fdr_adjust(raw_list)
+    adj_holm = _holm_adjust(raw_list)
+    method = (adjust or "none").lower().strip()
+    if method not in ("fdr", "holm", "none"):
+        method = "fdr"
+    for i, b in enumerate(results):
+        if adj_fdr[i] is not None:
+            b["p_fdr"] = float(adj_fdr[i])
+        if adj_holm[i] is not None:
+            b["p_holm"] = float(adj_holm[i])
+        if method == "holm":
+            b["p"] = b["p_holm"]
+        elif method == "none":
+            b["p"] = b["p_raw"]
+        else:
+            method = "fdr"
+            b["p"] = b["p_fdr"]
+        b["stars"] = p_to_stars(b["p"] if np.isfinite(b["p"]) else None)
+
     out["epochs"] = results
+    out["adjust"] = method
     out["note"] = (
-        "Haas: per-pair mean(y in epoch) − baseline; Wilcoxon of deltas vs 0"
+        "Haas: per-pair mean(y in epoch) − baseline; Wilcoxon vs 0; "
+        f"{method.upper() if method != 'none' else 'no'} adjust across "
+        f"{len(results)} epoch(s) within the metric"
     )
     return out
 
@@ -1718,7 +1770,7 @@ def post_vs_baseline_stats(
     cluster = temporal_cluster_stats(mat, times)
     auc = auc_post_stats(mat, times)
     base_stab = baseline_stability_stats(mat, times)
-    haas = haas_epoch_stats(mat, times, haas_epochs)
+    haas = haas_epoch_stats(mat, times, haas_epochs, adjust=adjust)
 
     return {
         "baseline_n": int(len(baseline)),
@@ -2653,6 +2705,17 @@ def _plot_auc_strip(ax, keys: list[str], data: dict, stats_by_key: dict[str, dic
     style_pub_ax(ax)
 
 
+def _haas_p_label(p, star) -> str:
+    """Always show p; add stars when significant (after FDR)."""
+    if p is None or not np.isfinite(float(p)):
+        return ""
+    p = float(p)
+    p_txt = "p<0.001" if p < 0.001 else f"p={p:.3f}"
+    if star and star != "ns":
+        return f"{p_txt} {star}"
+    return p_txt
+
+
 def _plot_haas_strip(ax, keys: list[str], data: dict, stats_by_key: dict[str, dict]):
     """
     Haas-style epoch panel: mean±SEM of per-pair epoch deltas vs 0.
@@ -2664,12 +2727,17 @@ def _plot_haas_strip(ax, keys: list[str], data: dict, stats_by_key: dict[str, di
         ax.set_visible(False)
         return
 
-    # Collect epoch labels in category order (from first key that has them)
+    # Collect epoch labels / spans in category order
     epoch_labels: list[str] = []
+    epoch_spans: list[str] = []
+    haas_adjust = "fdr"
     for key in present:
-        eps = stats_by_key[key].get("haas", {}).get("epochs", [])
+        haas = stats_by_key[key].get("haas", {})
+        eps = haas.get("epochs", [])
         if eps:
             epoch_labels = [e["label"] for e in eps]
+            epoch_spans = [e.get("span") or e["label"] for e in eps]
+            haas_adjust = str(haas.get("adjust") or "fdr")
             break
     if not epoch_labels:
         ax.text(
@@ -2732,12 +2800,9 @@ def _plot_haas_strip(ax, keys: list[str], data: dict, stats_by_key: dict[str, di
             if not np.isfinite(m):
                 continue
             all_vals.append(abs(m) + abs(s))
-            if p is None or not np.isfinite(float(p)):
+            txt = _haas_p_label(p, star)
+            if not txt:
                 continue
-            p = float(p)
-            txt = str(star) if star and star != "ns" else (
-                "<.001" if p < 0.001 else f"{p:.2f}"
-            )
             y_err = m + (s if m >= 0 else -s)
             ax.text(
                 xi,
@@ -2745,7 +2810,7 @@ def _plot_haas_strip(ax, keys: list[str], data: dict, stats_by_key: dict[str, di
                 txt,
                 ha="center",
                 va="bottom" if m >= 0 else "top",
-                fontsize=7,
+                fontsize=6.5,
                 fontweight="bold" if star and star != "ns" else "normal",
                 color="0.15",
                 rotation=90,
@@ -2753,13 +2818,29 @@ def _plot_haas_strip(ax, keys: list[str], data: dict, stats_by_key: dict[str, di
             )
 
     y0, y1 = ax.get_ylim()
-    pad = 0.22 * max(abs(y0), abs(y1), 0.05)
+    pad = 0.28 * max(abs(y0), abs(y1), 0.05)
     ax.set_ylim(y0 - pad, y1 + pad)
+    # Tick labels = epoch times used
+    tick_labels = [
+        f"{lab}\n({span})" for lab, span in zip(epoch_labels, epoch_spans)
+    ]
     ax.set_xticks(x_groups)
-    ax.set_xticklabels(epoch_labels, fontsize=8)
+    ax.set_xticklabels(tick_labels, fontsize=7.5)
     ax.set_ylabel("epoch Δ\n(norm)", fontsize=8)
+    epochs_used = "; ".join(epoch_spans)
+    adj_txt = (
+        f"FDR across {n_ep} epochs"
+        if haas_adjust == "fdr"
+        else (
+            f"Holm across {n_ep} epochs"
+            if haas_adjust == "holm"
+            else "no multi-epoch adjust"
+        )
+    )
     ax.set_title(
-        r"Haas epochs: per-pair mean$(y)-\mathrm{baseline}$; Wilcoxon vs 0",
+        f"Haas epochs used: {epochs_used}\n"
+        r"per-pair mean$(y)-\mathrm{baseline}$; Wilcoxon vs 0; "
+        f"{adj_txt}; labels: p (+ ★ if sig)",
         fontsize=8,
         color="0.25",
         loc="left",
@@ -2770,7 +2851,7 @@ def _plot_haas_strip(ax, keys: list[str], data: dict, stats_by_key: dict[str, di
             frameon=False,
             fontsize=7,
             loc="upper center",
-            bbox_to_anchor=(0.5, -0.28),
+            bbox_to_anchor=(0.5, -0.36),
             ncol=min(3, len(legend_handles)),
         )
     style_pub_ax(ax)
@@ -2799,7 +2880,8 @@ def _stats_lines_for_keys(
         "5) AUC signed + pos-only (potentiation) + neg-only (depression); "
         "Wilcoxon vs 0.",
         "6) Haas epochs (category-specific windows): per-pair "
-        "mean(y in epoch) − baseline; Wilcoxon of those deltas vs 0.",
+        "mean(y in epoch) − baseline; Wilcoxon of those deltas vs 0; "
+        "if ≥2 epochs, FDR (default) across epochs within the metric.",
         f"Stars on main plot: --p-adjust={P_ADJUST_METHOD!r}"
         + (" + omnibus gate." if USE_OMNIBUS_GATE else "."),
         "",
@@ -2850,21 +2932,26 @@ def _stats_lines_for_keys(
                 f"{block.get('stars', '')}"
             )
         # Haas epochs
-        haas_eps = st.get("haas", {}).get("epochs", [])
+        haas_block = st.get("haas", {})
+        haas_eps = haas_block.get("epochs", [])
         if not haas_eps:
             lines.append("  Haas epochs: (none for this category)")
         else:
-            lines.append("  Haas epochs (mean Δ vs 0):")
+            lines.append(
+                f"  Haas epochs (mean Δ vs 0; adjust={haas_block.get('adjust', '?')}):"
+            )
             for e in haas_eps:
-                t1s = "end" if e.get("t1") is None else f"{e['t1']:g}"
-                left = ">" if e.get("open_left") else "≥"
+                span = e.get("span") or e.get("label")
                 lines.append(
-                    f"    {e.get('label')} [{left}{e.get('t0'):g}…{t1s}] "
+                    f"    {e.get('label')} ({span}) "
                     f"n={e.get('n', 0)} n_t={e.get('n_times', 0)}  "
                     f"mean±SEM={e.get('mean', float('nan')):.3g}±"
                     f"{e.get('sem', float('nan')):.3g}  "
-                    f"{e.get('test', 'n/a')} {format_p(e.get('p'))} "
-                    f"{e.get('stars', '')}"
+                    f"{e.get('test', 'n/a')} "
+                    f"raw {format_p(e.get('p_raw'))}  "
+                    f"FDR {format_p(e.get('p_fdr'))}  "
+                    f"Holm {format_p(e.get('p_holm'))}  "
+                    f"→ {format_p(e.get('p'))} {e.get('stars', '')}"
                 )
         # Clusters
         clus = st.get("cluster", {}).get("clusters", [])
