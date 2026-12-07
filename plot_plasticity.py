@@ -133,7 +133,7 @@ PLASTICITY_CATEGORIES: list[dict] = [
         "id": "tonic6_young",
         "label": "Tonic 6 Hz (young)",
         "sheets": ("Tonic 6 Hz (young)", "Tonic 6Hz (young)", "tonic 6 hz (young)"),
-        "windows": None,
+        "windows": _WIN_STIM_3,
         "stat_epochs": _EPOCH_3_20_20P,
     },
     {
