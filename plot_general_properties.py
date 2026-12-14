@@ -9687,7 +9687,9 @@ def plot_animals_pairs_vs_age(
         f"n_ages={len(d)}, animals={int(np.nansum(n_anim))}, pairs={int(np.nansum(n_pairs))}; "
         f"colourbar ticks (Exclude?=no)={tick_ages}"
     )
-    scheme_menu = AGE_GROUP_SCHEMES.get(ACTIVE_AGE_SCHEME, {}).get("menu", AGE_GROUP_NOTE)
+    # Always show the 6-group bands so early juvenile is split into W2 / W3
+    # (P10–14 / P15–20), even when the active picker uses 5 groups (EJuv merged).
+    band_menu = AGE_GROUP_SCHEMES["6"]["menu"]
     with plt.rc_context(
         {
             "font.family": "sans-serif",
@@ -9697,8 +9699,8 @@ def plot_animals_pairs_vs_age(
     ):
         fig, ax = plt.subplots(figsize=(8.0, 5.2), constrained_layout=True)
         bins_short = [
-            (_age_abbrev(lab), lo, hi, mt, col)
-            for lab, lo, hi, mt, col in AGE_ASYM_BINS
+            (AGE_FINE6_ABBREV.get(lab, lab), lo, hi, mt, col)
+            for lab, lo, hi, mt, col in AGE_FINE6_BINS
         ]
         draw_age_group_background(
             ax, bins_short, vmin, max_age, mt_val, alpha=0.12, label=True
@@ -9726,7 +9728,8 @@ def plot_animals_pairs_vs_age(
         fig.suptitle(
             r"Animals and electrical pairs vs age"
             "\n"
-            rf"bands = {scheme_menu}; Y = animals; bubble area $\propto$ pairs; "
+            rf"bands = {band_menu} (EJuv → W2 P10–14 / W3 P15–20); "
+            r"Y = animals; bubble area $\propto$ pairs; "
             r"numbers = pairs (Exclude?=yes out)",
             fontsize=11,
             color="0.15",
@@ -10226,7 +10229,7 @@ def build_figure_catalog(
         },
         {
             "id": "40",
-            "label": "40  Animals × pairs vs age (bubble; age colourbar)",
+            "label": "40  Animals × pairs vs age (W2/W3 bands; age colourbar)",
             "outputs": ["40_animals_pairs_vs_age.png"],
             "run": lambda: plot_animals_pairs_vs_age(animals, df, out_dir)
             if animals is not None
