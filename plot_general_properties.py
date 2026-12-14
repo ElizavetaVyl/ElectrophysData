@@ -4768,6 +4768,142 @@ def plot_signed_delta_gj_vs_rin(df: pd.DataFrame, out_dir: Path):
         savefig(fig, out_dir, "09_signed_dGj_dCC_vs_dRin.png")
 
 
+def plot_signed_delta_cc_vs_gj(df: pd.DataFrame, out_dir: Path):
+    """
+    Signed directional differences with quadrants:
+      ΔCC = CC_12 − CC_21
+      ΔGj = Gj_12 − Gj_21
+    Same-sign quadrants: CC and Gj asymmetries point the same way.
+    """
+    need = ["Gj_12", "Gj_21", "CC_12", "CC_21"]
+    if any(c not in df.columns for c in need):
+        print("Skipping signed ΔCC vs ΔGj: missing CC/Gj columns.")
+        return
+
+    sub = analysis_pool(df)
+    sub["dGj"] = sub["Gj_12"] - sub["Gj_21"]
+    sub["dCC"] = sub["CC_12"] - sub["CC_21"]
+    d = sub[sub["dGj"].notna() & sub["dCC"].notna()].copy()
+    if len(d) == 0:
+        print("Skipping signed ΔCC vs ΔGj: no finite pairs.")
+        return
+
+    vmin, max_age, mt_val, has_mt = age_limits(d)
+    age_ticks = unique_ages_for_colorbar(d)
+    colors, _, _ = age_colors(
+        d["age_num"].to_numpy(), d["is_mt"].to_numpy(), vmin, max_age, mt_val
+    )
+    x = d["dGj"].to_numpy(dtype=float)
+    y = d["dCC"].to_numpy(dtype=float)
+
+    xpad = max(float(np.nanmax(np.abs(x))) * 1.15, 0.1) if len(x) else 0.1
+    ypad = max(float(np.nanmax(np.abs(y))) * 1.15, 0.05) if len(y) else 0.05
+
+    same = (x * y) > 0
+    nonzero = (x != 0) & (y != 0)
+    n_nz = int(nonzero.sum())
+    n_same = int((same & nonzero).sum())
+    frac = n_same / n_nz if n_nz else np.nan
+    binom_p = binom_pvalue(n_same, n_nz, 0.5) if n_nz >= 5 else np.nan
+    if len(d) >= 3:
+        rho, sp = stats.spearmanr(x, y)
+    else:
+        rho, sp = np.nan, np.nan
+
+    same_txt = (
+        f"same-sign {n_same}/{n_nz} ({frac:.2f})"
+        if n_nz
+        else "same-sign n/a"
+    )
+    print(
+        "\nSigned ΔCC vs ΔGj (same-sign / Spearman): "
+        f"n={len(d)}; {same_txt}; binomial {format_p(binom_p)}; "
+        f"Spearman ρ={rho:.3f}, {format_p(sp)}"
+    )
+
+    with plt.rc_context(
+        {
+            "font.family": "sans-serif",
+            "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
+            "axes.unicode_minus": False,
+        }
+    ):
+        fig, ax = plt.subplots(figsize=(6.2, 5.4), constrained_layout=True)
+        # soft same-sign quadrant tint (Q1 and Q3)
+        ax.axhspan(0, ypad, xmin=0.5, xmax=1.0, color="0.92", zorder=0)
+        ax.axhspan(-ypad, 0, xmin=0.0, xmax=0.5, color="0.92", zorder=0)
+        ax.axhline(0, color="0.45", lw=0.8, zorder=1)
+        ax.axvline(0, color="0.45", lw=0.8, zorder=1)
+        ax.scatter(
+            x,
+            y,
+            c=colors,
+            s=POINT_SIZE,
+            alpha=POINT_ALPHA,
+            edgecolors="white",
+            linewidths=0.35,
+            zorder=2,
+        )
+        # optional OLS guide (visual only)
+        if len(d) >= 3 and np.nanstd(x) > 0:
+            coef = np.polyfit(x, y, 1)
+            xx = np.linspace(-xpad, xpad, 50)
+            ax.plot(
+                xx,
+                coef[0] * xx + coef[1],
+                color="0.35",
+                lw=1.0,
+                ls="--",
+                zorder=2,
+                alpha=0.7,
+            )
+
+        stat_lines = [
+            f"$n$={len(d)}",
+            f"same sign {n_same}/{n_nz}"
+            + (f" ({100 * frac:.0f}%)" if n_nz else ""),
+            f"binomial {format_p(binom_p)}",
+            f"Spearman ρ={rho:.2f}" if np.isfinite(rho) else "Spearman n/a",
+            format_p(sp) if np.isfinite(sp) else "",
+        ]
+        ax.text(
+            0.04,
+            0.96,
+            "\n".join(s for s in stat_lines if s),
+            transform=ax.transAxes,
+            va="top",
+            ha="left",
+            fontsize=8,
+            color="0.25",
+        )
+        ax.set_xlim(-xpad, xpad)
+        ax.set_ylim(-ypad, ypad)
+        ax.set_xlabel(r"$\Delta G_{j}=G_{j,12}-G_{j,21}$ [nS]")
+        ax.set_ylabel(r"$\Delta CC=CC_{12}-CC_{21}$")
+        _style_pub_ax(ax)
+        cbar = add_age_colorbar(
+            fig,
+            [ax],
+            vmin=vmin,
+            max_age=max_age,
+            mt_val=mt_val,
+            age_ticks=age_ticks,
+            has_mt=has_mt,
+        )
+        cbar.outline.set_linewidth(0.6)
+        cbar.ax.tick_params(labelsize=8, length=3, width=0.7)
+        cbar.set_label("Age [postnatal days]", fontsize=9)
+        fig.suptitle(
+            r"Signed $\Delta CC$ vs $\Delta G_{j}$"
+            "\n"
+            r"shaded: same-sign quadrants; dashed line = OLS guide only; "
+            + POOL_NOTE,
+            fontsize=11,
+            color="0.15",
+        )
+        savefig(fig, out_dir, "45_signed_dCC_vs_dGj.png")
+
+
 # ---------------------------------------------------------------------------
 # Figure 5: AI histograms
 # ---------------------------------------------------------------------------
@@ -10302,6 +10438,12 @@ def build_figure_catalog(
                 "44b_day_compare_fine6_days123_stats.png",
             ],
             "run": lambda: plot_day_compare_fine6_days123(df, out_dir),
+        },
+        {
+            "id": "45",
+            "label": "45  Signed ΔCC vs ΔGj (quadrants)",
+            "outputs": ["45_signed_dCC_vs_dGj.png"],
+            "run": lambda: plot_signed_delta_cc_vs_gj(df, out_dir),
         },
     ]
 
